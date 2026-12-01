@@ -103,6 +103,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+	case "policy":
+		os.Exit(runPolicy(os.Args[2:]))
 	case "mcp":
 		if err := runMCP(ctx, os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)

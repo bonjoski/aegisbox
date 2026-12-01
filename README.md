@@ -774,3 +774,17 @@ soulcaster verify --attestation aegisbox.intoto.jsonl bin/aegisbox
 ## 10. License
 
 Distributed under the Apache License 2.0. See `LICENSE` for details.
+
+---
+
+## Policy Manifest (`PPMS v1`) & Delegated Validation (`EPVP v1`)
+
+Inspect `aegisbox`'s canonical JSON policy manifest ([`policy.manifest.json`](policy.manifest.json)) or validate policy blocks fail-closed over `stdin` (zero `argv` secret leakage, zero interactive prompts):
+
+```bash
+# Emit canonical PPMS v1 policy manifest JSON
+aegisbox policy manifest
+
+# Validate an EPVP v1 policy envelope via stdin (exits 0 if valid, 1 if invalid)
+echo '{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"airgapped","max_memory_mb":2048,"max_vcpus":2}}' | aegisbox policy validate --stdin
+```

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://bonjoski.dev/schemas/ppms-v1.json",
+  "manifest_version": "1.0",
+  "epvp_version": "1.0",
+  "tool": "aegisbox",
+  "display_name": "Aegisbox Tier-2 MicroVM Isolation Engine",
+  "version": "0.8.5",
+  "description": "Hardware-virtualized microVM sandbox with ephemeral COW workspaces, vsock IPC, and airgapped/pinned egress.",
+  "category": "isolation_runtime",
+  "documentation_url": "https://github.com/bonjoski/aegisbox/blob/main/README.md",
+  "schema": {
+    "type": "object",
+    "required": ["network_isolation"],
+    "additionalProperties": false,
+    "properties": {
+      "max_memory_mb": {
+        "type": "integer",
+        "minimum": 256,
+        "maximum": 65536,
+        "default": 2048,
+        "description": "Maximum memory allocation per microVM in MiB",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Max Memory (MiB)" }
+      },
+      "max_vcpus": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 32,
+        "default": 2,
+        "description": "Maximum vCPUs per microVM",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Max vCPUs" }
+      },
+      "timeout_seconds": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 3600,
+        "default": 300,
+        "description": "Maximum execution timeout per microVM invocation in seconds",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Timeout (s)" }
+      },
+      "ephemeral_cow": {
+        "type": "boolean",
+        "default": true,
+        "description": "Force copy-on-write ephemeral shadow workspaces",
+        "merge_strategy": "fail_closed_or",
+        "ui": { "widget": "checkbox", "label": "Ephemeral COW Workspace" }
+      },
+      "network_isolation": {
+        "type": "string",
+        "enum": ["airgapped", "pinned", "bridge"],
+        "enum_order": ["airgapped", "pinned", "bridge"],
+        "default": "airgapped",
+        "description": "MicroVM network egress isolation mode",
+        "merge_strategy": "most_restrictive",
+        "ui": { "widget": "select", "label": "Network Isolation" }
+      },
+      "pinned_dns_domains": {
+        "type": "array",
+        "items": { "type": "string" },
+        "default": ["github.com", "api.github.com", "registry.npmjs.org", "pypi.org"],
+        "description": "Explicitly allowlisted DNS hostnames when network_isolation=pinned",
+        "merge_strategy": "intersection",
+        "ui": { "widget": "tag_list", "label": "Pinned DNS Domains" }
+      },
+      "prewarm_pool_size": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 16,
+        "default": 2,
+        "description": "Number of pre-warmed microVM slots kept ready for sub-second launch",
+        "merge_strategy": "min",
+        "ui": { "widget": "number", "label": "Prewarm Pool Size" }
+      },
+      "vsock_cid_base": {
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 65535,
+        "default": 2,
+        "description": "Base vsock context identifier for host-guest IPC",
+        "merge_strategy": "override",
+        "ui": { "widget": "number", "label": "Vsock CID Base" }
+      },
+      "allow_host_approval": {
+        "type": "boolean",
+        "default": true,
+        "description": "Permit interactive host approval prompts for privileged escalations",
+        "merge_strategy": "fail_closed_and",
+        "ui": { "widget": "checkbox", "label": "Allow Host Approval" }
+      }
+    }
+  },
+  "defaults": {
+    "baseline": {
+      "max_memory_mb": 2048,
+      "max_vcpus": 2,
+      "timeout_seconds": 300,
+      "ephemeral_cow": true,
+      "network_isolation": "airgapped",
+      "pinned_dns_domains": ["github.com", "api.github.com", "registry.npmjs.org", "pypi.org"],
+      "prewarm_pool_size": 2,
+      "vsock_cid_base": 2,
+      "allow_host_approval": true
+    },
+    "hardened": {
+      "max_memory_mb": 1024,
+      "max_vcpus": 2,
+      "timeout_seconds": 120,
+      "ephemeral_cow": true,
+      "network_isolation": "airgapped",
+      "pinned_dns_domains": [],
+      "prewarm_pool_size": 2,
+      "vsock_cid_base": 2,
+      "allow_host_approval": false
+    }
+  }
+}

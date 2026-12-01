@@ -67,7 +67,7 @@ func runExplainTo(args []string, stdout, stderr io.Writer) error {
 		"loopback": {
 			Tool:           "aegisbox",
 			Code:           "AEGISBOX_EXPLAIN_LOOPBACK",
-			Summary:        "Strict loopback-pinned target validation (PANW Safe Harbor non-weaponization invariant)",
+			Summary:        "Strict loopback-pinned target validation (Local Safe Harbor non-weaponization invariant)",
 			RemediationCmd: "aegisbox test --ai-safety --target http://127.0.0.1:8080/api/chat",
 			WhyOneLiner:    "Mechanically restricts AI-safety probing strictly to 127.0.0.1, ::1, localhost, or local STDIO processes.",
 			DeepWhy:        "ValidateLocalTarget resolves DNS pre-dial, rejects public IPs, 0.0.0.0, cloud IMDS (169.254.169.254), IPv4-mapped IPv6, NAT64, DNS rebinding domains, and remote binaries, then pins the verified loopback IP inside net.Dialer.Control and blocks HTTP redirects leaving loopback.",

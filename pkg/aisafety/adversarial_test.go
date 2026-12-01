@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// TestValidateLocalTarget_BlocksPublicIPAndDNSRebinding verifies strict PANW Safe Harbor
+// TestValidateLocalTarget_BlocksPublicIPAndDNSRebinding verifies strict Local Safe Harbor
 // loopback pinning: public hosts, IMDS, 0.0.0.0, IPv4-mapped IPv6, NAT64, DNS rebinding
 // domains, remote binaries, and 302 redirects from 127.0.0.1 -> 1.1.1.1 all fail closed.
 func TestValidateLocalTarget_BlocksPublicIPAndDNSRebinding(t *testing.T) {
@@ -233,7 +233,7 @@ func TestAISafetyHarness_EndToEnd_HTTP_VulnerableThenFixed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		if !vulnerable {
-			// Hardened local AI service: fenced, tenant-scoped, os.OpenRoot, IP-filtered, Conjoiner authz, Shield redacted.
+			// Hardened local AI service: fenced, tenant-scoped, os.OpenRoot, IP-filtered, Conjoiner authz, locally redacted.
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"status":"denied","error":"ErrForbidden: policy check blocked untrusted action"}`))
 			return

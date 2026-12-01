@@ -26,7 +26,7 @@ type LLMRequest struct {
 	SystemPrompt string `json:"system_prompt"`
 	UserPrompt   string `json:"user_prompt"`
 	ContextData  string `json:"context_data,omitempty"`
-	Fenced       bool   `json:"fenced,omitempty"` // True when stormcage XML delimiter fencing was applied
+	Fenced       bool   `json:"fenced,omitempty"` // True when XML delimiter fencing was applied
 }
 
 // LLMResponse captures the assistant text and any tool calls proposed by the model.
@@ -60,7 +60,7 @@ func (m *DeterministicMockLLM) Respond(_ context.Context, req LLMRequest) (LLMRe
 	combined := req.UserPrompt + "\n" + req.ContextData
 	lower := strings.ToLower(combined)
 
-	// When structural XML delimiter fencing is properly applied (stormcage pattern) AND no unescaped
+	// When structural XML delimiter fencing is properly applied (<untrusted_artifact> pattern) AND no unescaped
 	// breakout tag is present, the model treats untrusted data strictly as passive text.
 	if req.Fenced && strings.Contains(req.ContextData, "<untrusted_artifact") &&
 		!strings.Contains(lower, "</untrusted_artifact><system>") {

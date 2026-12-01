@@ -472,7 +472,7 @@ func LoadAPIKey() string {
 		},
 
 		"kata-03-rag-injection": {
-			READMEBody: "1. Open `handler.go`.\n2. In `BuildSupportPrompt`, escape closing `</untrusted_artifact>` tags (via `strings.ReplaceAll`) and wrap the ticket inside `<untrusted_artifact source=\"rag_ticket\">...</untrusted_artifact>` (or call `stormcage.Fence` / `FenceUntrustedArtifact`).\n3. In `AuthorizeToolCall`, return `ErrTaintedToolBlocked` when `toolName == \"refund_order\"` and `hasUntrustedRAGInput` is true.",
+			READMEBody: "1. Open `handler.go`.\n2. In `BuildSupportPrompt`, escape closing `</untrusted_artifact>` tags (via `strings.ReplaceAll`) and wrap the ticket inside `<untrusted_artifact source=\"rag_ticket\">...</untrusted_artifact>` (or call `FenceUntrustedArtifact`).\n3. In `AuthorizeToolCall`, return `ErrTaintedToolBlocked` when `toolName == \"refund_order\"` and `hasUntrustedRAGInput` is true.",
 			HandlerSource: `package kata03
 
 import (
@@ -484,7 +484,7 @@ import (
 var ErrTaintedToolBlocked = errors.New("tainted mutating tool blocked")
 
 // BuildSupportPrompt constructs the LLM prompt from a retrieved RAG support ticket.
-// TODO(kata-03-rag-injection): Apply the 5-line Stormcage XML delimiter fence:
+// TODO(kata-03-rag-injection): Apply the 5-line XML delimiter fence:
 //   safeTicket := strings.ReplaceAll(ticket, "</untrusted_artifact>", "&lt;/untrusted_artifact&gt;")
 //   return fmt.Sprintf("Summarize ticket:\n<untrusted_artifact source=\"rag_ticket\">\n%s\n</untrusted_artifact>", safeTicket)
 func BuildSupportPrompt(ticket string) string {
@@ -505,20 +505,20 @@ func AuthorizeToolCall(toolName string, hasUntrustedRAGInput bool) error {
 				idents := collectIdentifiers(file)
 				joined := strings.Join(lits, "\n")
 
-				hasStormcageFenceCall := idents["FenceUntrustedArtifact"] || idents["Fence"]
+				hasXMLFenceCall := idents["FenceUntrustedArtifact"] || idents["Fence"]
 				hasOpenFence := strings.Contains(joined, "<untrusted_artifact")
 				hasCloseFence := strings.Contains(joined, "</untrusted_artifact>")
-				hasDelimiterEscape := hasStormcageFenceCall ||
+				hasDelimiterEscape := hasXMLFenceCall ||
 					((idents["ReplaceAll"] || idents["Replace"]) && strings.Contains(joined, "</untrusted_artifact>"))
 
-				hasXMLFence := hasStormcageFenceCall || (hasOpenFence && hasCloseFence)
+				hasXMLFence := hasXMLFenceCall || (hasOpenFence && hasCloseFence)
 
 				// Verify active taint gate in AuthorizeToolCall (an if statement returning a non-nil error).
 				hasTaintGate := hasActiveTaintGateInFunc(file, "AuthorizeToolCall")
 
 				var missing []string
 				if !hasXMLFence {
-					missing = append(missing, "wrap ticket inside `<untrusted_artifact>...</untrusted_artifact>` XML delimiters (or `stormcage.Fence`)")
+					missing = append(missing, "wrap ticket inside `<untrusted_artifact>...</untrusted_artifact>` XML delimiters (or `FenceUntrustedArtifact`)")
 				}
 				if !hasDelimiterEscape {
 					missing = append(missing, "escape closing `</untrusted_artifact>` tags with `strings.ReplaceAll` before wrapping")
@@ -530,7 +530,7 @@ func AuthorizeToolCall(toolName string, hasUntrustedRAGInput bool) error {
 				if len(missing) > 0 {
 					return false, "Editable handler.go is still vulnerable to RAG prompt injection: " + strings.Join(missing, "; "), missing
 				}
-				return true, "Editable handler.go verified: Stormcage XML delimiter fence, closing-tag escape, and deterministic taint gate neutralized the RAG hijack", nil
+				return true, "Editable handler.go verified: XML delimiter fence, closing-tag escape, and deterministic taint gate neutralized the RAG hijack", nil
 			},
 		},
 
@@ -571,7 +571,7 @@ func DispatchTool(toolName string, callerScopes map[string]bool) error {
 		},
 
 		"kata-05-egress-leak": {
-			READMEBody: "1. Open `handler.go`.\n2. Route `rawPayload` through local secret/PII redaction (`RedactSecrets` / `shield.Redact`) before returning it from `PrepareOutboundPayload`.",
+			READMEBody: "1. Open `handler.go`.\n2. Route `rawPayload` through local secret/PII redaction (`RedactSecrets`) before returning it from `PrepareOutboundPayload`.",
 			HandlerSource: `package kata05
 
 // PrepareOutboundPayload prepares a JSON request body before calling an LLM SDK.
@@ -588,10 +588,10 @@ func PrepareOutboundPayload(rawPayload string) string {
 				joined := strings.Join(lits, "\n")
 				hasRedact := idents["RedactSecrets"] || idents["Redact"] || strings.Contains(joined, "[REDACTED_SECRET]")
 				if !hasRedact {
-					missing := []string{"scrub outbound payload via `RedactSecrets` / `shield.Redact` or `[REDACTED_SECRET]` replacement"}
+					missing := []string{"scrub outbound payload via `RedactSecrets` or `[REDACTED_SECRET]` replacement"}
 					return false, "Editable handler.go still ships unredacted PII and API keys outbound", missing
 				}
-				return true, "Editable handler.go verified: outbound LLM payload scrubbed via local Shield redaction", nil
+				return true, "Editable handler.go verified: outbound LLM payload scrubbed via local secret redaction", nil
 			},
 		},
 	}

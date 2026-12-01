@@ -21,7 +21,7 @@ var (
 	ansiOSCAllRegex = regexp.MustCompile(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)`)
 	ansiExtAllRegex = regexp.MustCompile(`\x1b[P_\^X][^\x07\x1b]*(\x07|\x1b\\)`)
 
-	// Shield-aligned credential & secret patterns scrubbed before any trace touches disk.
+	// Local credential & secret patterns scrubbed before any trace touches disk.
 	secretPatterns = []*regexp.Regexp{
 		// PEM private keys
 		regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
@@ -95,7 +95,7 @@ func DefaultTraceDir() string {
 	return filepath.Join(os.TempDir(), "aegisbox-tinmind-traces")
 }
 
-// WriteRedactedTrace redacts every TraceEvent via Shield/Tinmind secret scrubbing and ANSI stripping
+// WriteRedactedTrace redacts every TraceEvent via local/Tinmind secret scrubbing and ANSI stripping
 // before writing a canonical Tinmind Event Envelope v1 JSONL trace file (0600 inside 0700 os.OpenRoot).
 func WriteRedactedTrace(traceDir, traceID string, events []TraceEvent, extraSecrets ...string) (string, error) {
 	if strings.TrimSpace(traceDir) == "" {

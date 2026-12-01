@@ -64,7 +64,6 @@ func TestAdversarial_FullExecutionPipeline(t *testing.T) {
 	sessionsDir, _ := os.MkdirTemp("", "aegisbox-adv-sess-*")
 	defer os.RemoveAll(sessionsDir)
 
-
 	mgr, _ := workspace.NewWorkspaceManager(sessionsDir)
 	session, err := mgr.CreateSession(ctx, workspace.ShadowConfig{
 		BaseDir:      tempHost,
@@ -589,7 +588,7 @@ func TestAdversarial_ProcessTableSnooping(t *testing.T) {
 func TestAdversarial_CredentialProxyDirectSecretExtraction(t *testing.T) {
 	secretKey := "sk-ant-live-super-secret-token-abcdef123456"
 	p, err := proxy.NewCredentialProxy(proxy.Config{
-		SessionID: "adv-proxy-shield-test",
+		SessionID: "adv-proxy-guard-test",
 		HostSecrets: map[string]string{
 			"ANTHROPIC_API_KEY": secretKey,
 		},
@@ -1108,5 +1107,3 @@ func TestAdversarial_TerminalInputSanitizationAndPTY(t *testing.T) {
 		t.Fatalf("ADVERSARIAL LEAK: OSC 52 clipboard injection survived terminal output sanitization!")
 	}
 }
-
-

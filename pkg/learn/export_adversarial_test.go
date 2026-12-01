@@ -165,7 +165,7 @@ func AuthorizeToolCall(toolName string, hasUntrustedRAGInput bool) error {
 		t.Fatalf("SECURITY VIOLATION: comment-only XML fence bypassed workspace evaluator!")
 	}
 
-	// Step 4: Apply the real 5-line Stormcage XML delimiter fence + taint gate fix!
+	// Step 4: Apply the real 5-line XML delimiter fence + taint gate fix!
 	patchedHandler := `package kata03
 
 import (

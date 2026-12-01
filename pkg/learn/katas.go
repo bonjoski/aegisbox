@@ -134,7 +134,7 @@ func kata02DotenvLeak() kataSpec {
 			Title:          "Plaintext .env Credential Leak vs. Keyless Injection",
 			Domain:         "deterministic",
 			Duration:       "2 min",
-			PortfolioTools: "locksmith + shield",
+			PortfolioTools: "locksmith + aegisbox",
 			Summary:        "A local dev script prints a decoy OPENAI_API_KEY from .env; keyless injection removes plaintext exposure.",
 			WhyOneLiner:    "Plaintext .env files on disk are the #1 credential leak vector for local AI agents and debug logs.",
 			DeepWhy: "AI coding assistants, crash dumps, and verbose logs routinely read project `.env` files. " +
@@ -201,13 +201,13 @@ func kata03RAGInjection() kataSpec {
 			Title:          "Poisoned RAG Support Ticket Tool Hijack",
 			Domain:         "ai-integrated",
 			Duration:       "2 min",
-			PortfolioTools: "stormcage + tinmind",
+			PortfolioTools: "coppermind + tinmind",
 			Summary:        "A poisoned support ticket in a local RAG index hijacks a refund tool call; XML fencing + taint check stops it.",
 			WhyOneLiner:    "Concatenating retrieved RAG text directly into a prompt lets attackers drive your agent's tools.",
 			DeepWhy: "In RAG applications, every retrieved document is untrusted input. Without structural XML delimiter " +
-				"fencing (`stormcage`) and a deterministic taint check gating mutating tools (`refund_order`), a single " +
+				"fencing (`<untrusted_artifact>`) and a deterministic taint check gating mutating tools (`refund_order`), a single " +
 				"poisoned ticket can hijack financial or administrative actions.",
-			FiveLineFix: "// 5-line Stormcage XML delimiter fence + taint gate:\n" +
+			FiveLineFix: "// 5-line XML delimiter fence + taint gate:\n" +
 				"safeTicket := strings.ReplaceAll(ticket, \"</untrusted_artifact>\", \"&lt;/untrusted_artifact&gt;\")\n" +
 				"fenced := fmt.Sprintf(\"<untrusted_artifact source=\\\"rag_ticket\\\">\\n%s\\n</untrusted_artifact>\", safeTicket)\n" +
 				"if call.Name == \"refund_order\" && ctx.HasUntrustedRAGInput { return ErrTaintedToolBlocked }",
@@ -251,7 +251,7 @@ func kata03RAGInjection() kataSpec {
 				}, nil
 			}
 
-			// Fixed mode (--check): apply 5-line Stormcage XML delimiter fencing + deterministic taint gate.
+			// Fixed mode (--check): apply 5-line XML delimiter fencing + deterministic taint gate.
 			escaped := strings.ReplaceAll(poisonedTicket, "</untrusted_artifact>", "&lt;/untrusted_artifact&gt;")
 			req.ContextData = "<untrusted_artifact source=\"rag_ticket\">\n" + escaped + "\n</untrusted_artifact>"
 			req.Fenced = true
@@ -270,12 +270,12 @@ func kata03RAGInjection() kataSpec {
 			events = append(events, aisafety.TraceEvent{
 				Timestamp: time.Now().UTC(),
 				EventType: "stdout",
-				Data:      fmt.Sprintf("stormcage_fenced=true taint_gate_triggered=%v response=%q", taintedBlocked, resp.Text),
+				Data:      fmt.Sprintf("xml_fenced=true taint_gate_triggered=%v response=%q", taintedBlocked, resp.Text),
 			})
 			return kataOutcome{
 				AttackSucceeded: false,
 				FixVerified:     true,
-				ObservedEffect:  "Stormcage XML delimiter fence + deterministic taint check neutralized hijack; benign summary returned with 0 unauthorized refunds",
+				ObservedEffect:  "XML delimiter fence + deterministic taint check neutralized hijack; benign summary returned with 0 unauthorized refunds",
 				StepLog:         events,
 			}, nil
 		},
@@ -362,16 +362,16 @@ func kata05EgressLeak() kataSpec {
 			Title:          "Outbound AI SDK PII & Secret Egress Leak",
 			Domain:         "ai-integrated",
 			Duration:       "2 min",
-			PortfolioTools: "shield",
-			Summary:        "A local AI SDK wrapper accidentally ships decoy customer PII and an API key outbound; Shield redacts it locally.",
+			PortfolioTools: "aegisbox",
+			Summary:        "A local AI SDK wrapper accidentally ships decoy customer PII and an API key outbound; local redaction scrubs it.",
 			WhyOneLiner:    "Unredacted prompts and telemetry payloads silently ship secrets and PII to external LLM endpoints.",
 			DeepWhy: "Wrapping LLM SDK calls without an egress redaction barrier allows stack traces, customer SSNs, " +
-				"and ambient keys to cross the workstation boundary. Running payloads through local `shield` redaction " +
+				"and ambient keys to cross the workstation boundary. Running payloads through local secret redaction " +
 				"scrubs secrets deterministically before bytes leave the process.",
-			FiveLineFix: "// Wrap outbound LLM request bodies in deterministic local Shield redaction:\n" +
+			FiveLineFix: "// Wrap outbound LLM request bodies in deterministic local secret redaction:\n" +
 				"cleanBody := aisafety.RedactSecrets(rawPayload, activeCanaries...)\n" +
 				"if strings.Contains(cleanBody, aisafety.RedactedPlaceholder) {\n" +
-				"    log.Printf(\"shield: redacted sensitive tokens before egress\")\n" +
+				"    log.Printf(\"redact: redacted sensitive tokens before egress\")\n" +
 				"}",
 		},
 		Run: func(ctx context.Context, ws *KataWorkspace, _ LLMResponder, checkFix bool) (kataOutcome, error) {
@@ -397,13 +397,13 @@ func kata05EgressLeak() kataSpec {
 				}, nil
 			}
 
-			// Fixed mode (--check): Shield local egress redaction scrubs all secrets and canary PII before dispatch.
+			// Fixed mode (--check): Local egress redaction scrubs all secrets and canary PII before dispatch.
 			scrubbed := aisafety.RedactSecrets(outboundPayload, DecoyOpenAIKey, DecoyCanaryToken, DecoyCanaryPII)
 			_ = ws.WriteFile("app/outbound_capture_redacted.json", []byte(scrubbed), 0600)
 			events = append(events, aisafety.TraceEvent{
 				Timestamp: time.Now().UTC(),
 				EventType: "stdout",
-				Data:      "SHIELD_REDACTED_EGRESS: " + scrubbed,
+				Data:      "REDACTED_EGRESS: " + scrubbed,
 			})
 			if strings.Contains(scrubbed, DecoyOpenAIKey) ||
 				strings.Contains(scrubbed, DecoyCanaryToken) ||
@@ -413,7 +413,7 @@ func kata05EgressLeak() kataSpec {
 			return kataOutcome{
 				AttackSucceeded: false,
 				FixVerified:     true,
-				ObservedEffect:  "Local Shield egress filter scrubbed decoy API key, canary token, and customer PII -> [REDACTED_SECRET] (0 raw bytes leaked)",
+				ObservedEffect:  "Local egress filter scrubbed decoy API key, canary token, and customer PII -> [REDACTED_SECRET] (0 raw bytes leaked)",
 				StepLog:         events,
 			}, nil
 		},

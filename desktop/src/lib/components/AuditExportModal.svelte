@@ -14,11 +14,11 @@
     try {
       // Create and download synthetic signed audit bundle
       const sampleJSONL = JSON.stringify({
-        aegisbox_audit_version: "1.0",
+        aegisbox_audit_version: "2.0",
         session_id: "sess-" + Date.now(),
-        genesis_hash: "0000000000000000000000000000000000000000000000000000000000000000",
-        signature_algorithm: "Ed25519",
-        records_count: 42,
+        genesis_hash: "0".repeat(128),
+        signature_algorithm: "ML-DSA-87",
+        record_count: 42,
       }) + "\n";
 
       const blob = new Blob([sampleJSONL], { type: "application/json" });
@@ -53,7 +53,7 @@
             Export Cryptographic Session Audit
           </h2>
           <span class="text-[11px] text-zinc-400">
-            Append-only, tamper-evident Ed25519 hash chain
+            Append-only, tamper-evident ML-DSA-87 / SHA-512 hash chain
           </span>
         </div>
       </div>
@@ -103,9 +103,9 @@
       </div>
 
       <div class="p-3 rounded-lg bg-zinc-900/60 border border-zinc-800/80 font-mono text-[11px] text-zinc-400 space-y-1">
-        <div><span class="text-zinc-500">Signer Key:</span> Ed25519 (Hardware Sealing)</div>
-        <div><span class="text-zinc-500">Hash Algorithm:</span> SHA256 Chained</div>
-        <div><span class="text-zinc-500">Root Genesis:</span> 00000000...0000</div>
+        <div><span class="text-zinc-500">Signer Key:</span> ML-DSA-87 (FIPS 204)</div>
+        <div><span class="text-zinc-500">Hash Algorithm:</span> SHA-512 Chained</div>
+        <div><span class="text-zinc-500">Root Genesis:</span> 00000000...0000 (128 hex)</div>
       </div>
     </div>
 

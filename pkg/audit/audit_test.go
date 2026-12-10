@@ -123,3 +123,26 @@ func TestAuditExporter_JSONL_SARIF_OTLP(t *testing.T) {
 		t.Errorf("expected OTLP resourceLogs")
 	}
 }
+
+func TestVerifyAuditBundle_RejectsForgedGenesisAndFinalHashOnEmptyBundle(t *testing.T) {
+	signer, err := NewAuditSigner("session-empty-check")
+	if err != nil {
+		t.Fatalf("NewAuditSigner: %v", err)
+	}
+	empty := signer.ExportBundle()
+	if valid, _, err := VerifyAuditBundle(empty); err != nil || !valid {
+		t.Fatalf("expected valid empty bundle to pass, got valid=%v err=%v", valid, err)
+	}
+
+	forgedGenesis := *empty
+	forgedGenesis.GenesisHashSHA512 = "tampered"
+	if valid, _, _ := VerifyAuditBundle(&forgedGenesis); valid {
+		t.Fatal("expected forged GenesisHashSHA512 to fail closed")
+	}
+
+	forgedFinal := *empty
+	forgedFinal.FinalHashSHA512 = "tampered"
+	if valid, _, _ := VerifyAuditBundle(&forgedFinal); valid {
+		t.Fatal("expected forged FinalHashSHA512 on empty bundle to fail closed")
+	}
+}

@@ -860,8 +860,8 @@ func TestAdversarial_ClientProcessAttestation(t *testing.T) {
 	if id.PID != os.Getpid() {
 		t.Errorf("PID mismatch: %d != %d", id.PID, os.Getpid())
 	}
-	if !strings.HasPrefix(id.ExeHash, "sha256:") {
-		t.Errorf("expected sha256 prefix in hash: %q", id.ExeHash)
+	if !strings.HasPrefix(id.ExeHash, "sha512:") || len(id.ExeHash) != len("sha512:")+128 {
+		t.Errorf("expected sha512: (128-hex) prefix in hash: %q", id.ExeHash)
 	}
 }
 

@@ -3,9 +3,10 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -302,29 +303,58 @@ func PAE(payloadType string, payload []byte) []byte {
 	return out
 }
 
-// VerifyReceiptEnvelope verifies a BLPR-v1 DSSE envelope signature and decodes its Statement.
-func VerifyReceiptEnvelope(env *DSSEEnvelope, pub ed25519.PublicKey) (*InTotoStatement, error) {
+const (
+	mldsa87SigSize        = 4627
+	maxEnvelopeSignatures = 8
+	maxEnvelopePayloadB64 = 1 << 20
+	maxSignatureB64       = 8192
+)
+
+var (
+	sha512HexRe = regexp.MustCompile(`^[a-f0-9]{128}$`)
+	sha256HexRe = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
+
+// VerifyReceiptEnvelope verifies a BLPR-v2 ML-DSA-87 DSSE envelope signature and decodes its Statement.
+func VerifyReceiptEnvelope(env *DSSEEnvelope, pub *mldsa.PublicKey) (*InTotoStatement, error) {
 	if env == nil || env.PayloadType != DSSEPayloadType || len(env.Signatures) == 0 {
 		return nil, errors.New("invalid or unsigned DSSE receipt envelope")
+	}
+	if len(env.Signatures) > maxEnvelopeSignatures {
+		return nil, fmt.Errorf("too many DSSE signatures: %d (max %d)", len(env.Signatures), maxEnvelopeSignatures)
+	}
+	if len(env.Payload) == 0 || len(env.Payload) > maxEnvelopePayloadB64 {
+		return nil, fmt.Errorf("invalid DSSE payload size (%d bytes)", len(env.Payload))
+	}
+	if pub == nil {
+		return nil, errors.New("nil ML-DSA-87 public key")
+	}
+	if pub.Parameters() != mldsa.MLDSA87() {
+		return nil, fmt.Errorf("unsupported ML-DSA parameter set %v (CNSA 2.0 requires ML-DSA-87)", pub.Parameters())
 	}
 	raw, err := base64.StdEncoding.DecodeString(env.Payload)
 	if err != nil {
 		return nil, fmt.Errorf("decode DSSE payload: %w", err)
 	}
 	pae := PAE(env.PayloadType, raw)
+	var verifiedKeyID string
 	verified := false
 	for _, s := range env.Signatures {
-		sigBytes, decErr := base64.StdEncoding.DecodeString(s.Sig)
-		if decErr != nil || len(sigBytes) != ed25519.SignatureSize {
+		if len(s.Sig) == 0 || len(s.Sig) > maxSignatureB64 {
 			continue
 		}
-		if ed25519.Verify(pub, pae, sigBytes) {
+		sigBytes, decErr := base64.StdEncoding.DecodeString(s.Sig)
+		if decErr != nil || len(sigBytes) != mldsa87SigSize {
+			continue
+		}
+		if err := mldsa.Verify(pub, pae, sigBytes, nil); err == nil {
 			verified = true
+			verifiedKeyID = s.KeyID
 			break
 		}
 	}
 	if !verified {
-		return nil, errors.New("DSSE Ed25519 signature verification failed")
+		return nil, errors.New("DSSE ML-DSA-87 signature verification failed")
 	}
 	var stmt InTotoStatement
 	if err := json.Unmarshal(raw, &stmt); err != nil {
@@ -336,6 +366,21 @@ func VerifyReceiptEnvelope(env *DSSEEnvelope, pub ed25519.PublicKey) (*InTotoSta
 	if !receiptIDRe.MatchString(stmt.Predicate.ReceiptID) || !sessionIDRe.MatchString(stmt.Predicate.Session.SessionID) {
 		return nil, errors.New("invalid receipt_id or session_id format in statement")
 	}
+	expectedKeyID := "spiffe://bonjoski.local/session/" + stmt.Predicate.Session.SessionID
+	if verifiedKeyID != expectedKeyID {
+		return nil, fmt.Errorf("DSSE keyid %q does not match statement session %q", verifiedKeyID, expectedKeyID)
+	}
+	if len(stmt.Subject) == 0 {
+		return nil, errors.New("in-toto statement missing subject")
+	}
+	for i, sub := range stmt.Subject {
+		if !sha512HexRe.MatchString(sub.Digest["sha512"]) {
+			return nil, fmt.Errorf("subject[%d].digest.sha512 must be 128 lowercase hex chars", i)
+		}
+		if sha256Val, ok := sub.Digest["sha256"]; ok && !sha256HexRe.MatchString(sha256Val) {
+			return nil, fmt.Errorf("subject[%d].digest.sha256 must be 64 lowercase hex chars", i)
+		}
+	}
 	return &stmt, nil
 }
 
@@ -344,8 +389,9 @@ type ReceiptParams struct {
 	ReceiptDir     string
 	SessionID      string
 	WorkspaceDir   string
-	SubjectName    string
-	SubjectDigest  string
+	SubjectName         string
+	SubjectDigest       string
+	SubjectDigestSHA256 string
 	Verdict        ReceiptVerdict
 	Proven         bool
 	Claims         map[string]interface{}
@@ -403,10 +449,22 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 		subjectName = subjectName[:512]
 	}
 
-	digest := strings.ToLower(strings.TrimSpace(p.SubjectDigest))
-	if len(digest) != 64 || !gitSHARe.MatchString(digest) {
-		sum := sha256.Sum256([]byte(subjectName + ":" + headSHA))
+	raw512 := strings.ToLower(strings.TrimSpace(p.SubjectDigest))
+	raw256 := strings.ToLower(strings.TrimSpace(p.SubjectDigestSHA256))
+	var digest, digest256 string
+	switch {
+	case raw512 == "" && raw256 == "":
+		seed := []byte(subjectName + ":" + headSHA)
+		sum := sha512.Sum512(seed)
 		digest = hex.EncodeToString(sum[:])
+		// cbom:ignore-non-crypto reason="external in-toto/SLSA interop digest alongside sha512"
+		sum256 := sha256.Sum256(seed)
+		digest256 = hex.EncodeToString(sum256[:])
+	case sha512HexRe.MatchString(raw512) && sha256HexRe.MatchString(raw256):
+		digest = raw512
+		digest256 = raw256
+	default:
+		return "", "", errors.New("BLPR receipt subject digests must provide matching valid sha512 (128-hex) and sha256 (64-hex) pair or omit both")
 	}
 
 	claimsMap := p.Claims
@@ -425,15 +483,18 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 
 	ver := strings.TrimSpace(version.Version)
 	if ver == "" {
-		ver = "0.8.0"
+		ver = "0.9.0"
 	}
 
 	stmt := InTotoStatement{
 		Type: StatementTypeV1,
 		Subject: []ReceiptSubject{
 			{
-				Name:   subjectName,
-				Digest: map[string]string{"sha256": digest},
+				Name: subjectName,
+				Digest: map[string]string{
+					"sha512": digest,
+					"sha256": digest256,
+				},
 			},
 		},
 		PredicateType: PredicateTypeV1,
@@ -489,26 +550,27 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 	pae := PAE(DSSEPayloadType, payloadBytes)
 	keyID, sigBytes, signErr := signer.SignDSSE(ctx, sessionID, pae)
 	if signErr != nil {
-		if p.ExplicitEmit {
-			exitCode := ExitPolicyDeny
-			code := "AEGISBOX_RECEIPT_SIGN_FAILED"
-			if errors.Is(signErr, ErrBiometricDenied) {
-				exitCode = ExitBiometricRequired
-				code = "AEGISBOX_BIOMETRIC_REQUIRED"
-			}
-			return "", "", &UBMCPError{
-				SchemaVersion:  UBMCPSchemaVersion,
-				Tool:           BLPRProducerTool,
-				Code:           code,
-				ExitCode:       exitCode,
-				Retryable:      true,
-				Summary:        fmt.Sprintf("Failed to sign BLPR-v1 receipt via Locksmith UDS: %v", signErr),
-				RemediationCmd: `eval "$(fabrial session begin)"`,
-				Why:            "BLPR-v1 receipts fail closed unless signed by Locksmith's amortized session Ed25519 key.",
-			}
+		// Ambient FABRIAL_RECEIPT_DIR without explicit emit_receipt only tolerates an unreachable Locksmith daemon;
+		// explicit denials, biometric failures, invalid signature lengths, and AEGISBOX_CNSA2_STRICT=1 downgrades MUST fail closed.
+		if !p.ExplicitEmit && (errors.Is(signErr, ErrLocksmithUnavailable) || errors.Is(signErr, ErrLocksmithNotFound)) {
+			return "", "", nil
 		}
-		// Ambient FABRIAL_RECEIPT_DIR without explicit emit_receipt: if Locksmith is unreachable, do not fail unrelated runs.
-		return "", "", nil
+		exitCode := ExitPolicyDeny
+		code := "AEGISBOX_RECEIPT_SIGN_FAILED"
+		if errors.Is(signErr, ErrBiometricDenied) {
+			exitCode = ExitBiometricRequired
+			code = "AEGISBOX_BIOMETRIC_REQUIRED"
+		}
+		return "", "", &UBMCPError{
+			SchemaVersion:  UBMCPSchemaVersion,
+			Tool:           BLPRProducerTool,
+			Code:           code,
+			ExitCode:       exitCode,
+			Retryable:      true,
+			Summary:        fmt.Sprintf("Failed to sign BLPR receipt via Locksmith UDS: %v", signErr),
+			RemediationCmd: `eval "$(fabrial session begin)"`,
+			Why:            "BLPR receipts fail closed on signing denial, biometric failure, or CNSA 2.0 signature downgrade.",
+		}
 	}
 
 	if !strings.HasPrefix(keyID, "spiffe://bonjoski.local/session/sess_") {

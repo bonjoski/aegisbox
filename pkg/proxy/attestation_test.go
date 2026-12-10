@@ -19,8 +19,8 @@ func TestAttestation_InspectCurrentProcess(t *testing.T) {
 	if id.ExePath == "" {
 		t.Errorf("expected non-empty ExePath")
 	}
-	if !strings.HasPrefix(id.ExeHash, "sha256:") {
-		t.Errorf("expected ExeHash with sha256: prefix, got %q", id.ExeHash)
+	if !strings.HasPrefix(id.ExeHash, "sha512:") {
+		t.Errorf("expected ExeHash with sha512: prefix, got %q", id.ExeHash)
 	}
 }
 
@@ -41,8 +41,8 @@ func TestAttestation_HashFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HashFile failed: %v", err)
 	}
-	if !strings.HasPrefix(hash1, "sha256:") {
-		t.Errorf("expected sha256 prefix, got %q", hash1)
+	if !strings.HasPrefix(hash1, "sha512:") {
+		t.Errorf("expected sha512 prefix, got %q", hash1)
 	}
 
 	// Hash again and verify deterministic output
@@ -68,7 +68,7 @@ func TestAttestation_VerifyIdentityAndTamperRejection(t *testing.T) {
 	}
 
 	// 2. Tampered hash is rejected
-	tamperedHash := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	tamperedHash := "sha512:" + strings.Repeat("0", 128)
 	if err := id.VerifyIdentity(tamperedHash); err == nil {
 		t.Errorf("expected tampered hash to be rejected")
 	}

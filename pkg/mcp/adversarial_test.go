@@ -3,10 +3,10 @@ package mcp_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,8 +23,8 @@ import (
 type mockLocksmithDaemon struct {
 	sockPath string
 	ln       net.Listener
-	pub      ed25519.PublicKey
-	priv     ed25519.PrivateKey
+	pub      *mldsa.PublicKey
+	priv     *mldsa.PrivateKey
 
 	mu         sync.Mutex
 	leases     map[string]mockLeaseEntry
@@ -42,10 +42,11 @@ type mockLeaseEntry struct {
 func startMockLocksmithDaemon(t *testing.T, leases map[string]mockLeaseEntry) *mockLocksmithDaemon {
 	t.Helper()
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
-		t.Fatalf("generate ed25519 key: %v", err)
+		t.Fatalf("generate ML-DSA-87 key: %v", err)
 	}
+	pub := priv.PublicKey()
 
 	// Use short /tmp dir to stay well under macOS 104-byte SUN_LEN limit.
 	sockDir, err := os.MkdirTemp("/tmp", "aeg-uds-*")
@@ -105,6 +106,14 @@ func (d *mockLocksmithDaemon) handleConn(conn net.Conn) {
 		entry, exists := d.leases[leaseID]
 		d.mu.Unlock()
 
+		clientHash, _ := req["client_binary_hash"].(string)
+		if clientHash != "" && (!strings.HasPrefix(clientHash, "sha256:") || len(clientHash) != len("sha256:")+64) {
+			_ = json.NewEncoder(conn).Encode(map[string]interface{}{
+				"status": "DENIED",
+				"error":  "client binary hash missing sha256: prefix: " + clientHash,
+			})
+			return
+		}
 		if !exists {
 			_ = json.NewEncoder(conn).Encode(map[string]interface{}{
 				"status": "DENIED",
@@ -142,7 +151,14 @@ func (d *mockLocksmithDaemon) handleConn(conn net.Conn) {
 			})
 			return
 		}
-		sig := ed25519.Sign(d.priv, pae)
+		sig, err := d.priv.Sign(nil, pae, nil)
+		if err != nil {
+			_ = json.NewEncoder(conn).Encode(map[string]interface{}{
+				"status": "DENIED",
+				"error":  "sign failed",
+			})
+			return
+		}
 		_ = json.NewEncoder(conn).Encode(map[string]interface{}{
 			"status": "OK",
 			"keyid":  "spiffe://bonjoski.local/session/" + sessionID,
@@ -570,5 +586,97 @@ func TestAegisbox_ConcurrentReceiptsN8(t *testing.T) {
 	}
 	if len(entries) != workers*perWorker {
 		t.Fatalf("expected %d atomic receipt files, got %d", workers*perWorker, len(entries))
+	}
+}
+
+type staticSigSigner struct {
+	sig []byte
+	err error
+}
+
+func (s staticSigSigner) SignDSSE(_ context.Context, sessionID string, _ []byte) (string, []byte, error) {
+	if s.err != nil {
+		return "", nil, s.err
+	}
+	return "spiffe://bonjoski.local/session/" + sessionID, s.sig, nil
+}
+
+func TestAdversarial_AmbientReceiptFailsClosedOnDowngradeAndKeyIDMismatch(t *testing.T) {
+	receiptDir := t.TempDir()
+	ws := t.TempDir()
+
+	// 1. Ambient (ExplicitEmit=false) MUST fail closed on non-unavailability signing errors (e.g. downgrade/denial)
+	_, _, err := mcp.EmitBLPRReceipt(context.Background(), mcp.ReceiptParams{
+		ReceiptDir:   receiptDir,
+		SessionID:    "sess_01JAMBIENTFAIL",
+		WorkspaceDir: ws,
+		SubjectName:  "aegisbox_vet",
+		Verdict:      mcp.ReceiptVerdictAllow,
+		Proven:       true,
+		Signer:       staticSigSigner{err: errors.New("locksmith sign_dsse: legacy 64-byte signature rejected under AEGISBOX_CNSA2_STRICT=1")},
+		ExplicitEmit: false,
+	})
+	if err == nil {
+		t.Fatal("expected ambient EmitBLPRReceipt to fail closed on signing downgrade error")
+	}
+
+	// 2. Ambient (ExplicitEmit=false) still tolerates ErrLocksmithUnavailable gracefully
+	_, _, err = mcp.EmitBLPRReceipt(context.Background(), mcp.ReceiptParams{
+		ReceiptDir:   receiptDir,
+		SessionID:    "sess_01JAMBIENTUNAV",
+		WorkspaceDir: ws,
+		SubjectName:  "aegisbox_vet",
+		Verdict:      mcp.ReceiptVerdictAllow,
+		Proven:       true,
+		Signer:       staticSigSigner{err: mcp.ErrLocksmithUnavailable},
+		ExplicitEmit: false,
+	})
+	if err != nil {
+		t.Fatalf("expected ambient EmitBLPRReceipt to tolerate ErrLocksmithUnavailable, got %v", err)
+	}
+
+	// 3. Partial single-digest caller (only SHA-512 without matching SHA-256) fails closed
+	daemon := startMockLocksmithDaemon(t, nil)
+	broker := mcp.NewLocksmithBrokerWithSocket(daemon.sockPath)
+	_, _, err = mcp.EmitBLPRReceipt(context.Background(), mcp.ReceiptParams{
+		ReceiptDir:    receiptDir,
+		SessionID:     "sess_01JPARTIALDIG",
+		WorkspaceDir:  ws,
+		SubjectName:   "aegisbox_vet",
+		SubjectDigest: strings.Repeat("a", 128),
+		Verdict:       mcp.ReceiptVerdictAllow,
+		Proven:        true,
+		Signer:        broker,
+		ExplicitEmit:  true,
+	})
+	if err == nil {
+		t.Fatal("expected EmitBLPRReceipt with unpaired SubjectDigest to fail closed")
+	}
+
+	// 4. VerifyReceiptEnvelope rejects mismatched SPIFFE KeyID substitution
+	_, path, err := mcp.EmitBLPRReceipt(context.Background(), mcp.ReceiptParams{
+		ReceiptDir:   receiptDir,
+		SessionID:    "sess_01JKEYIDBIND",
+		WorkspaceDir: ws,
+		SubjectName:  "aegisbox_vet",
+		Verdict:      mcp.ReceiptVerdictAllow,
+		Proven:       true,
+		Signer:       broker,
+		ExplicitEmit: true,
+	})
+	if err != nil {
+		t.Fatalf("EmitBLPRReceipt failed: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read receipt: %v", err)
+	}
+	var env mcp.DSSEEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	env.Signatures[0].KeyID = "spiffe://bonjoski.local/session/sess_01JSPOOFED99"
+	if _, err := mcp.VerifyReceiptEnvelope(&env, daemon.pub); err == nil {
+		t.Fatal("expected VerifyReceiptEnvelope to reject mismatched SPIFFE KeyID")
 	}
 }

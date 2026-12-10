@@ -1,7 +1,7 @@
 package proxy
 
 import (
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,7 +24,7 @@ var (
 	ErrAttestationPIDMismatch = errors.New("attestation: process identity mismatch")
 )
 
-// HashFile computes the SHA-256 hash of an executable binary at path.
+// HashFile computes the SHA-512 hash of an executable binary at path.
 func HashFile(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("attestation: empty file path")
@@ -36,12 +36,12 @@ func HashFile(path string) (string, error) {
 	}
 	defer f.Close()
 
-	h := sha256.New()
+	h := sha512.New()
 	if _, err := io.Copy(h, f); err != nil {
 		return "", fmt.Errorf("attestation: failed to hash file %q: %w", path, err)
 	}
 
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+	return "sha512:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // GetProcessStartTime queries the kernel directly for the nanosecond/tick process creation timestamp

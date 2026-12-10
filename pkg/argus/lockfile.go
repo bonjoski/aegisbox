@@ -306,6 +306,7 @@ func VerifyFileDigest(r io.Reader, expectedIntegrity string) (bool, error) {
 	}
 
 	if strings.HasPrefix(expectedIntegrity, "sha256-") {
+		// cbom:ignore-non-crypto reason="external package-manager lockfile SHA-256 SRI interop alongside sha512"
 		h := sha256.New()
 		if _, err := io.Copy(h, r); err != nil {
 			return false, err
@@ -314,7 +315,8 @@ func VerifyFileDigest(r io.Reader, expectedIntegrity string) (bool, error) {
 		return computed == expectedIntegrity, nil
 	}
 
-	// Default hex sha256 (common in Cargo.lock)
+	// Default hex sha256 (common in external Cargo.lock)
+	// cbom:ignore-non-crypto reason="external Cargo.lock lockfile SHA-256 interop alongside sha512"
 	h := sha256.New()
 	if _, err := io.Copy(h, r); err != nil {
 		return false, err

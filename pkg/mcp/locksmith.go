@@ -28,7 +28,7 @@ const (
 	// ActionRedeemOpaqueLease exchanges an opaque lease handle for ephemeral secret bytes over UDS.
 	ActionRedeemOpaqueLease = "redeem_opaque_lease"
 
-	// ActionSignDSSE signs a BLPR-v1 DSSE PAE digest using Locksmith's amortized session Ed25519 key.
+	// ActionSignDSSE signs a BLPR DSSE PAE digest using Locksmith's amortized session key (ML-DSA-87 or transition-mode Ed25519).
 	ActionSignDSSE = "sign_dsse"
 
 	// ActionRevokeLease notifies Locksmith that an ephemeral lease is no longer needed.
@@ -319,7 +319,7 @@ func (b *LocksmithBroker) CheckoutSecret(ctx context.Context, key string, ttl ti
 	return lease, nil
 }
 
-// SignDSSE requests an amortized Ed25519 signature over a BLPR-v1 DSSE PAE digest via Locksmith UDS.
+// SignDSSE requests an amortized ML-DSA-87 (or transition-mode Ed25519) signature over a BLPR DSSE PAE digest via Locksmith UDS.
 func (b *LocksmithBroker) SignDSSE(ctx context.Context, sessionID string, pae []byte) (string, []byte, error) {
 	if b == nil {
 		return "", nil, ErrLocksmithUnavailable
@@ -377,8 +377,20 @@ func (b *LocksmithBroker) SignDSSE(ctx context.Context, sessionID string, pae []
 	}
 
 	sigBytes, err := base64.StdEncoding.DecodeString(sigB64)
-	if err != nil || len(sigBytes) == 0 {
-		return "", nil, errors.New("locksmith sign_dsse: invalid base64 signature")
+	if err != nil {
+		return "", nil, fmt.Errorf("locksmith sign_dsse: invalid base64 signature: %w", err)
+	}
+	const legacyEd25519SigSize = 64
+	strictCNSA2 := os.Getenv("AEGISBOX_CNSA2_STRICT") == "1"
+	switch len(sigBytes) {
+	case mldsa87SigSize:
+		// CNSA 2.0 ML-DSA-87 signature
+	case legacyEd25519SigSize:
+		if strictCNSA2 {
+			return "", nil, fmt.Errorf("locksmith sign_dsse: legacy 64-byte signature rejected under AEGISBOX_CNSA2_STRICT=1 (want %d-byte ML-DSA-87)", mldsa87SigSize)
+		}
+	default:
+		return "", nil, fmt.Errorf("locksmith sign_dsse: invalid DSSE signature length (got %d bytes, want %d ML-DSA-87)", len(sigBytes), mldsa87SigSize)
 	}
 
 	return keyID, sigBytes, nil
@@ -457,11 +469,12 @@ func currentClientBinaryHash() string {
 			return
 		}
 		defer f.Close()
+		// cbom:ignore-non-crypto reason="wire interop with pre-UNIT-04 locksmith ETX peer attestation"
 		h := sha256.New()
 		if _, err := io.Copy(h, f); err != nil {
 			return
 		}
-		exeHashHex = hex.EncodeToString(h.Sum(nil))
+		exeHashHex = "sha256:" + hex.EncodeToString(h.Sum(nil))
 	})
 	return exeHashHex
 }

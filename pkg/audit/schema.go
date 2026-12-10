@@ -22,11 +22,11 @@ const (
 type AuditRecord struct {
 	SequenceNum          uint64         `json:"sequence_num"`
 	TimestampUTC         string         `json:"timestamp_utc"`
-	PrevRecordHashSHA256 string         `json:"prev_record_hash_sha256"`
+	PrevRecordHashSHA512 string         `json:"prev_record_hash_sha512"`
 	EventType            AuditEventType `json:"event_type"`
 	VMID                 string         `json:"vm_id"`
 	PayloadJSON          string         `json:"payload_json"`
-	RecordHashSHA256     string         `json:"record_hash_sha256"`
+	RecordHashSHA512     string         `json:"record_hash_sha512"`
 	Signature            string         `json:"signature"`
 }
 
@@ -36,8 +36,8 @@ type SessionAuditBundle struct {
 	StartedAt         time.Time     `json:"started_at"`
 	EndedAt           time.Time     `json:"ended_at"`
 	PublicKeyBase64   string        `json:"public_key_base64"`
-	GenesisHashSHA256 string        `json:"genesis_hash_sha256"`
-	FinalHashSHA256   string        `json:"final_hash_sha256"`
+	GenesisHashSHA512 string        `json:"genesis_hash_sha512"`
+	FinalHashSHA512   string        `json:"final_hash_sha512"`
 	Records           []AuditRecord `json:"records"`
 }
 

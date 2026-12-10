@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -170,7 +171,7 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 			}
 		}
 
-		cmdHash := sha256Hex(cmdVal)
+		cmdHash := sha512Hex(cmdVal)
 		if !report.Allowed {
 			findingDesc := "Command violates Aegisbox pre-flight security policy."
 			if len(report.Findings) > 0 {
@@ -183,8 +184,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 					ReceiptDir:     cfg.ReceiptDir,
 					SessionID:      sessionID,
 					WorkspaceDir:   workspaceArg,
-					SubjectName:    "aegisbox_vet",
-					SubjectDigest:  cmdHash,
+					SubjectName:         "aegisbox_vet",
+					SubjectDigest:       cmdHash,
+					SubjectDigestSHA256: sha256Hex(cmdVal),
 					Verdict:        ReceiptVerdictDeny,
 					Proven:         true,
 					FixForwardCode: "AEGISBOX_VET_BLOCKED",
@@ -226,8 +228,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 				ReceiptDir:    cfg.ReceiptDir,
 				SessionID:     sessionID,
 				WorkspaceDir:  workspaceArg,
-				SubjectName:   "aegisbox_vet",
-				SubjectDigest: cmdHash,
+				SubjectName:         "aegisbox_vet",
+				SubjectDigest:       cmdHash,
+				SubjectDigestSHA256: sha256Hex(cmdVal),
 				Verdict:       ReceiptVerdictAllow,
 				Proven:        true,
 				Claims: map[string]interface{}{
@@ -312,8 +315,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 					ReceiptDir:     cfg.ReceiptDir,
 					SessionID:      sessionID,
 					WorkspaceDir:   workspaceArg,
-					SubjectName:    "aegisbox_exec",
-					SubjectDigest:  sha256Hex(cmdVal),
+					SubjectName:         "aegisbox_exec",
+					SubjectDigest:       sha512Hex(cmdVal),
+					SubjectDigestSHA256: sha256Hex(cmdVal),
 					Verdict:        ReceiptVerdictDeny,
 					Proven:         true,
 					FixForwardCode: "AEGISBOX_VET_BLOCKED",
@@ -722,8 +726,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 					ReceiptDir:     cfg.ReceiptDir,
 					SessionID:      sessionID,
 					WorkspaceDir:   baseDir,
-					SubjectName:    "aegisbox_exec",
-					SubjectDigest:  sha256Hex(cmdVal),
+					SubjectName:         "aegisbox_exec",
+					SubjectDigest:       sha512Hex(cmdVal),
+					SubjectDigestSHA256: sha256Hex(cmdVal),
 					Verdict:        ReceiptVerdictDeny,
 					Proven:         true,
 					FixForwardCode: "AEGISBOX_SECRET_LEAK_BLOCKED",
@@ -816,8 +821,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 				ReceiptDir:    cfg.ReceiptDir,
 				SessionID:     sessionID,
 				WorkspaceDir:  baseDir,
-				SubjectName:   "aegisbox_exec",
-				SubjectDigest: sha256Hex(cmdVal),
+				SubjectName:         "aegisbox_exec",
+				SubjectDigest:       sha512Hex(cmdVal),
+				SubjectDigestSHA256: sha256Hex(cmdVal),
 				Verdict:       verdict,
 				Proven:        exitCode == 0,
 				Claims: map[string]interface{}{
@@ -843,8 +849,9 @@ func HandleToolCallWithConfig(ctx context.Context, name string, args map[string]
 				ReceiptDir:    cfg.ReceiptDir,
 				SessionID:     sessionID,
 				WorkspaceDir:  workspaceArg,
-				SubjectName:   "aegisbox_diff",
-				SubjectDigest: sha256Hex("aegisbox_diff:" + workspaceArg),
+				SubjectName:         "aegisbox_diff",
+				SubjectDigest:       sha512Hex("aegisbox_diff:" + workspaceArg),
+				SubjectDigestSHA256: sha256Hex("aegisbox_diff:" + workspaceArg),
 				Verdict:       ReceiptVerdictAllow,
 				Proven:        true,
 				Claims: map[string]interface{}{
@@ -942,7 +949,13 @@ func parseStringSliceArg(args map[string]interface{}, key string) ([]string, err
 	}
 }
 
+func sha512Hex(s string) string {
+	sum := sha512.Sum512([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
 func sha256Hex(s string) string {
+	// cbom:ignore-non-crypto reason="external in-toto/SLSA interop digest alongside sha512"
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }

@@ -35,7 +35,7 @@ func TestSpiffeAgent_Forward(t *testing.T) {
 	}()
 
 	// 2. Setup guest-side shim
-	f, err := os.CreateTemp("/tmp", "spiffe-shim-*.sock")
+	f, err := os.CreateTemp("", "spiffe-shim-*.sock")
 	if err != nil {
 		t.Fatal(err)
 	}

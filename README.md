@@ -111,8 +111,7 @@ go build -o bin/aegisbox-guest ./cmd/aegisbox-guest
 All release checksums and artifacts are keyless signed with Sigstore Cosign linked to the GitHub Actions OIDC identity:
 ```bash
 cosign verify-blob \
-  --certificate checksums.txt.pem \
-  --signature checksums.txt.sig \
+  --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp "^https://github.com/bonjoski/aegisbox/" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   checksums.txt

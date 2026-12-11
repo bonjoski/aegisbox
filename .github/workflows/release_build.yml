@@ -13,13 +13,16 @@ jobs:
   build:
     name: Build & Package (${{ matrix.os }} - ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             target: aarch64-apple-darwin
             binary_name: aegisbox

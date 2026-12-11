@@ -483,7 +483,7 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 
 	ver := strings.TrimSpace(version.Version)
 	if ver == "" {
-		ver = "0.9.1"
+		ver = "0.9.2"
 	}
 
 	stmt := InTotoStatement{

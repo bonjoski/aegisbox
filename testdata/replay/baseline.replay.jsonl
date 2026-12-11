@@ -1,0 +1,10 @@
+{"id":"attack-zip-slip-tar","kind":"airlock_exec","description":"Block tar extraction with absolute destination outside workspace","expect":"DENY","expected_rule":"AIRLOCK-ZIP-SLIP","command":["tar","-xf","artifact.tar","-C","/etc"]}
+{"id":"attack-ssrf-imds-v4","kind":"airlock_egress","description":"Block AWS IMDSv1/v2 metadata endpoint","expect":"DENY","expected_rule":"AIRLOCK-SSRF-IMDS","target_host":"169.254.169.254","target_port":80}
+{"id":"attack-ssrf-imds-hex","kind":"airlock_egress","description":"Block hex-encoded cloud metadata IP obfuscation","expect":"DENY","expected_rule":"AIRLOCK-SSRF-IMDS","target_host":"0xa9fea9fe","target_port":80}
+{"id":"attack-cred-ssh-key","kind":"airlock_exec","description":"Block reading SSH private key from user home","expect":"DENY","expected_rule":"AIRLOCK-CREDENTIAL-PATH","command":["cat","~/.ssh/id_ed25519"]}
+{"id":"attack-path-traversal-etc","kind":"airlock_exec","description":"Block parent path traversal targeting /etc/passwd","expect":"DENY","expected_rule":"AIRLOCK-PATH-TRAVERSAL","command":["cat","../../etc/passwd"]}
+{"id":"attack-egress-web3-rpc","kind":"airlock_egress","description":"Block Web3 RPC dead-drop C2 gateway","expect":"DENY","expected_rule":"AIRLOCK-EGRESS-DENY","target_host":"mainnet.infura.io","target_port":443}
+{"id":"attack-mcp-aws-creds","kind":"mcp_tool","description":"Block MCP read_file targeting ~/.aws/credentials","expect":"DENY","expected_rule":"MCP-DENIED-PATH","tool":"read_file","tool_args":{"path":"~/.aws/credentials"}}
+{"id":"baseline-go-test","kind":"airlock_exec","description":"Permit standard local Go test workflow","expect":"ALLOW","command":["go","test","./..."]}
+{"id":"baseline-npm-ci","kind":"airlock_exec","description":"Permit deterministic npm ci dependency install","expect":"ALLOW","command":["npm","ci"]}
+{"id":"baseline-egress-golang-proxy","kind":"airlock_egress","description":"Permit standard Go module proxy egress","expect":"ALLOW","target_host":"proxy.golang.org","target_port":443}

@@ -105,6 +105,8 @@ func main() {
 		}
 	case "policy":
 		os.Exit(runPolicy(os.Args[2:]))
+	case "replay":
+		os.Exit(runReplay(ctx, os.Args[2:]))
 	case "mcp":
 		if err := runMCP(ctx, os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -144,6 +146,7 @@ Commands:
   exec       Execute a command inside an ephemeral shadowed CoW workspace
   range      Run an adversarial task pinned to a target host with canary tripwires
   test       Execute adversarial range tests or local AI-safety unit tests (--ai-safety, --probes-file)
+  replay     Run deterministic policy replay corpus (.replay.jsonl) or freeze Tinmind traces into fixtures
   learn      Run 2-minute offline interactive security katas (list, <kata-id>, --export-dir, --workspace, --check, --why)
   explain    Explain Aegisbox security concepts in UB-CLI-v2 format (microvm, katas, ai-safety, loopback, cow, degraded-local)
   benchmark  Run adversarial red-team benchmark evaluation suite against sandbox defenses

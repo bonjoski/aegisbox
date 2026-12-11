@@ -148,15 +148,12 @@ if [ "${INSTALLED_FROM_LOCAL}" -eq 0 ]; then
     CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${TAG}/checksums.txt"
     if curl -s -L -o "${TMP_DIR}/checksums.txt" "${CHECKSUMS_URL}" 2>/dev/null && [ -s "${TMP_DIR}/checksums.txt" ]; then
       if command -v cosign >/dev/null 2>&1; then
-        CERT_URL="https://github.com/${REPO}/releases/download/${TAG}/checksums.txt.pem"
-        SIG_URL="https://github.com/${REPO}/releases/download/${TAG}/checksums.txt.sig"
-        if curl -s -L -o "${TMP_DIR}/checksums.txt.pem" "${CERT_URL}" 2>/dev/null && \
-           curl -s -L -o "${TMP_DIR}/checksums.txt.sig" "${SIG_URL}" 2>/dev/null && \
-           [ -s "${TMP_DIR}/checksums.txt.pem" ] && [ -s "${TMP_DIR}/checksums.txt.sig" ]; then
+        BUNDLE_URL="https://github.com/${REPO}/releases/download/${TAG}/checksums.txt.sigstore.json"
+        if curl -fsSL -o "${TMP_DIR}/checksums.txt.sigstore.json" "${BUNDLE_URL}" 2>/dev/null && \
+           [ -s "${TMP_DIR}/checksums.txt.sigstore.json" ]; then
           log_info "Verifying cryptographic provenance via Sigstore Cosign keyless OIDC..."
           if cosign verify-blob \
-              --certificate "${TMP_DIR}/checksums.txt.pem" \
-              --signature "${TMP_DIR}/checksums.txt.sig" \
+              --bundle "${TMP_DIR}/checksums.txt.sigstore.json" \
               --certificate-identity-regexp "^https://github.com/${REPO}/" \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               "${TMP_DIR}/checksums.txt" >/dev/null 2>&1; then

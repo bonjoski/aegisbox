@@ -236,10 +236,9 @@ func (s *Supervisor) StopVM(ctx context.Context, vmID string, force, discardCoW 
 	defer vm.mu.Unlock()
 
 	vm.Status = "stopped"
+	// s.driver.Teardown already flushes virtiofs/page caches on every driver
+	// implementation; avoid invoking a redundant second host-wide sync(2).
 	err := s.driver.Teardown(ctx, vm.Handle)
-	if discardCoW || vm.WorkspacePath != "" {
-		vmm.FlushVirtiofsCache()
-	}
 
 	vm.ConsoleBuffer = nil
 

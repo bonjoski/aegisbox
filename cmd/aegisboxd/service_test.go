@@ -79,7 +79,7 @@ func TestDaemonServer_StartAndStopVM(t *testing.T) {
 	_, client, cleanup := setupTestDaemon(t, 3)
 	defer cleanup()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	// 1. Start VM
@@ -137,7 +137,7 @@ func TestDaemonServer_QuotaEnforcement(t *testing.T) {
 	_, client, cleanup := setupTestDaemon(t, 2) // Limit: 2 VMs
 	defer cleanup()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	// VM 1

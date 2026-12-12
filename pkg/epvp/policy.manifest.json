@@ -4,7 +4,7 @@
   "epvp_version": "1.0",
   "tool": "aegisbox",
   "display_name": "Aegisbox Tier-2 MicroVM Isolation Engine",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "Hardware-virtualized microVM sandbox with ephemeral COW workspaces, vsock IPC, and airgapped/pinned egress.",
   "category": "isolation_runtime",
   "documentation_url": "https://github.com/bonjoski/aegisbox/blob/main/README.md",

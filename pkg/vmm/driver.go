@@ -48,6 +48,8 @@ type HypervisorDriver interface {
 	Name() string
 	VerifyPrerequisites(ctx context.Context) error
 	SpawnVM(ctx context.Context, cfg VMConfig) (VMHandle, error)
+	// Teardown terminates the VM handle and MUST unconditionally invoke
+	// FlushVirtiofsCache() before returning (even if handle.Kill errors).
 	Teardown(ctx context.Context, handle VMHandle) error
 }
 

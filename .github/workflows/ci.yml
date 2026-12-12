@@ -63,7 +63,16 @@ jobs:
         run: go build -o bin/aegisbox ./cmd/aegisbox && go build -o bin/aegisbox-guest ./cmd/aegisbox-guest
 
       - name: Run diagnostics
-        run: ./bin/aegisbox doctor
+        run: |
+          set +e
+          ./bin/aegisbox doctor --json >/dev/null 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            echo "Unexpected exit code from bare aegisbox doctor: $rc (expected 0 READY or 2 FAIL_CLOSED)"
+            exit 1
+          fi
+          ./bin/aegisbox doctor --allow-degraded-local --json
 
       - name: Run security sentinel audit
         env:

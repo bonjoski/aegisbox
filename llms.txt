@@ -14,7 +14,7 @@
 - `aegisbox diff`: Displays live git diff of changes made inside the COW workspace.
 - `aegisbox approve`: Merges approved COW modifications back to host repository.
 - `aegisbox range --all`: Executes adversarial range attack simulations.
-- `aegisbox doctor`: Validates host hypervisor capabilities and entitlements.
+- `aegisbox doctor [--json] [--allow-degraded-local]`: Validates host hypervisor, Netgate packet filter (`/sbin/pfctl` / `nftables`), Git CoW, `aegisboxd.sock`, and `LOCKSMITH_SOCKET` prerequisites (`AEG-01` fail-closed: exits `2` unless hardware microVM + packet filter are verified or `--allow-degraded-local` is explicitly opted in).
 
 ## Key Sockets & Paths
 - Daemon Socket: `~/.aegisbox/aegisboxd.sock`

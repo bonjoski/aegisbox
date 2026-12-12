@@ -108,7 +108,14 @@ func ListenSecureIPC(socketPath string) (net.Listener, error) {
 	return &secureListener{Listener: rawListener}, nil
 }
 
-// DialSecureIPC establishes a client connection to the local aegisboxd socket.
+// VerifyPeerCredentials verifies that the connected Unix domain socket peer
+// has the exact same UID as the current process using LOCAL_PEERCRED / SO_PEERCRED.
+func VerifyPeerCredentials(conn net.Conn) error {
+	return verifyPeerCredentials(conn)
+}
+
+// DialSecureIPC establishes a client connection to the local aegisboxd socket
+// and verifies the server's peer UID via kernel credentials to prevent socket-swap TOCTOU.
 func DialSecureIPC(ctx context.Context, socketPath string) (net.Conn, error) {
 	if socketPath == "" {
 		var err error
@@ -119,5 +126,13 @@ func DialSecureIPC(ctx context.Context, socketPath string) (net.Conn, error) {
 	}
 
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", socketPath)
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyPeerCredentials(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("server peer credential verification failed: %w", err)
+	}
+	return conn, nil
 }

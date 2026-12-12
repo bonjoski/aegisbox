@@ -23,6 +23,11 @@ func ListenSecureIPC(pipePath string) (net.Listener, error) {
 	return nil, errors.New("windows named pipe listener initialized via aegisbox-netd service helper")
 }
 
+// VerifyPeerCredentials is a no-op placeholder for Windows named pipes (protected by SDDL ACLs).
+func VerifyPeerCredentials(conn net.Conn) error {
+	return nil
+}
+
 func DialSecureIPC(ctx context.Context, pipePath string) (net.Conn, error) {
 	if pipePath == "" {
 		pipePath = DefaultNamedPipePath

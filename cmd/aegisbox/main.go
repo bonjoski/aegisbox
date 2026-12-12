@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
+	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -20,10 +23,7 @@ func main() {
 
 	switch subcommand {
 	case "doctor":
-		if err := runDoctor(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		os.Exit(runDoctor(ctx, os.Args[2:]))
 	case "vet":
 		if err := runVet(ctx, os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -127,10 +127,34 @@ func main() {
 	case "help", "--help", "-h":
 		printUsage()
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown command %q\n\n", subcommand)
-		printUsage()
-		os.Exit(1)
+		os.Exit(handleUnknownRootToken(subcommand, os.Args[2:], os.Stderr))
 	}
+}
+
+func handleUnknownRootToken(token string, rest []string, stderr io.Writer) int {
+	asJSON := wantsJSONOutput(append([]string{token}, rest...), os.Getenv)
+	if strings.HasPrefix(token, "-") {
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_UNKNOWN_FLAG",
+			Summary:        fmt.Sprintf("Unknown global flag %q", token),
+			RemediationCmd: "aegisbox --help",
+			WhyOneLiner:    "Aegisbox flags are scoped to subcommands (e.g., `aegisbox doctor --json` or `aegisbox exec --allow-degraded-local -- <cmd>`).",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, asJSON, false)
+		return 2
+	}
+	ffe := &ux.FixForwardError{
+		Tool:           "aegisbox",
+		Code:           "AEGISBOX_UNKNOWN_COMMAND",
+		Summary:        fmt.Sprintf("Unknown command %q", token),
+		RemediationCmd: "aegisbox --help",
+		WhyOneLiner:    "Run `aegisbox --help` to see all supported commands.",
+		ExitCode:       2,
+	}
+	_ = ffe.Render(stderr, asJSON, false)
+	return 2
 }
 
 func printUsage() {

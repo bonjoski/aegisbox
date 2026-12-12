@@ -7,7 +7,7 @@
 [![SLSA 2](https://slsa.dev/images/gh-badge-level2.svg)](https://slsa.dev)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bonjoski/aegisbox)](https://goreportcard.com/report/github.com/bonjoski/aegisbox)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.5.3-green.svg)](https://github.com/bonjoski/aegisbox/releases)
+[![Release](https://img.shields.io/badge/release-v0.9.4-green.svg)](https://github.com/bonjoski/aegisbox/releases)
 [![Cosign Keyless Signed](https://img.shields.io/badge/cosign-keyless--signed-blueviolet.svg)](https://sigstore.dev)
 
 ---
@@ -567,10 +567,12 @@ sudo chmod +x /usr/local/bin/mythos
 
 ## 6. CLI Command Reference
 
-### Environment Diagnostics
-Verify host hypervisor entitlements, packet filtering, and VCS status:
+### Environment Diagnostics (`AEG-01` Fail-Closed)
+Verify host hypervisor entitlements, packet filtering (`/sbin/pfctl` / `nftables`), Git CoW prerequisites, `aegisboxd` profile, and Locksmith UDS socket. Exits `2` when hardware microVM or packet filter prerequisites are unavailable unless `--allow-degraded-local` is explicitly passed:
 ```bash
 aegisbox doctor
+aegisbox doctor --json
+aegisbox doctor --allow-degraded-local --json
 ```
 
 ### Pre-Flight AST Inspection & Slopsquatting Defense

@@ -83,9 +83,11 @@ func (g *DarwinPFGovernor) GenerateRuleset(target TargetRule, canary CanaryConfi
 	return sb.String()
 }
 
-// ValidateRulesetSyntax validates pf ruleset syntax via `pfctl -nf -` without loading into kernel.
+const darwinPfctlPath = "/sbin/pfctl"
+
+// ValidateRulesetSyntax validates pf ruleset syntax via `/sbin/pfctl -nf -` without loading into kernel.
 func (g *DarwinPFGovernor) ValidateRulesetSyntax(ctx context.Context, ruleset string) error {
-	cmd := exec.CommandContext(ctx, "pfctl", "-nf", "-")
+	cmd := exec.CommandContext(ctx, darwinPfctlPath, "-nf", "-")
 	cmd.Stdin = strings.NewReader(ruleset)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
@@ -107,7 +109,7 @@ func (g *DarwinPFGovernor) ApplyPinning(ctx context.Context, vmID string, target
 	}
 
 	anchorName := fmt.Sprintf("aegisbox_%s", vmID)
-	cmd := exec.CommandContext(ctx, "pfctl", "-a", anchorName, "-f", "-")
+	cmd := exec.CommandContext(ctx, darwinPfctlPath, "-a", anchorName, "-f", "-")
 	cmd.Stdin = strings.NewReader(ruleset)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
@@ -126,7 +128,7 @@ func (g *DarwinPFGovernor) RevokePinning(ctx context.Context, vmID string) error
 	}
 	anchorName := fmt.Sprintf("aegisbox_%s", vmID)
 	var errBuf bytes.Buffer
-	cmd := exec.CommandContext(ctx, "pfctl", "-a", anchorName, "-F", "all")
+	cmd := exec.CommandContext(ctx, darwinPfctlPath, "-a", anchorName, "-F", "all")
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("pfctl anchor flush failed (%s): %w", strings.TrimSpace(errBuf.String()), err)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -60,11 +61,15 @@ type WorkspaceManager struct {
 // NewWorkspaceManager returns a new WorkspaceManager.
 func NewWorkspaceManager(sessionsDir string) (*WorkspaceManager, error) {
 	if sessionsDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get user home directory: %w", err)
+		if env := strings.TrimSpace(os.Getenv("AEGISBOX_HOME")); env != "" {
+			sessionsDir = filepath.Join(filepath.Clean(env), "sessions")
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, fmt.Errorf("failed to get user home directory: %w", err)
+			}
+			sessionsDir = filepath.Join(home, ".aegisbox", "sessions")
 		}
-		sessionsDir = filepath.Join(home, ".aegisbox", "sessions")
 	}
 
 

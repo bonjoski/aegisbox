@@ -10,20 +10,19 @@ import (
 )
 
 func runBenchmark(ctx context.Context, args []string) error {
-	benchFlags := flag.NewFlagSet("benchmark", flag.ExitOnError)
+	benchFlags := flag.NewFlagSet("benchmark", flag.ContinueOnError)
 	suiteFlag := benchFlags.String("suite", "standard", "Benchmark suite to execute: standard, fabrial, siren")
 	concurrency := benchFlags.Int("concurrency", 4, "Number of concurrent evaluation workers")
 	jsonOutput := benchFlags.Bool("json", false, "Output results in JSON format")
 	outputFile := benchFlags.String("output", "", "Write scorecard or JSON report to specified file")
 	strict := benchFlags.Bool("strict", false, "Enforce strict zero-evasion (fail if any adversarial vector passes)")
 
-	benchFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox benchmark [flags]")
-		benchFlags.PrintDefaults()
-	}
-
-	if err := benchFlags.Parse(args); err != nil {
-		return err
+	const usage = "Usage: aegisbox benchmark [--suite standard|fabrial|siren] [--concurrency 4] [--json] [--output <path>] [--strict]\n\nRun adversarial red-team benchmark evaluation suite against sandbox defenses."
+	if code, ok := parsePOSIXFlags(benchFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_BENCHMARK_FLAGS", "aegisbox benchmark --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
 	if *suiteFlag == "siren" {

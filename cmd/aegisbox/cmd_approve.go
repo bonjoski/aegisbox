@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -19,9 +20,16 @@ func runApprove(ctx context.Context, args []string) error {
 	lastFlag := fs.Bool("last", false, "Approve or deny the most recent pending intercept")
 	denyFlag := fs.Bool("deny", false, "Deny the request instead of approving")
 	scopeFlag := fs.String("scope", "SESSION", "Scope of the approval (ONCE, SESSION, WORKSPACE)")
+	asJSON := fs.Bool("json", false, "Emit structured JSON output")
+	quiet := fs.Bool("quiet", false, "Suppress non-essential output")
+	fs.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
 
-	if err := fs.Parse(args); err != nil {
-		return err
+	const usage = "Usage: aegisbox approve [--list | --last | <intercept-id>] [--deny] [--scope SESSION] [--json] [-q]\n\nReview and approve/deny intercepted MCP tool calls headlessly."
+	if code, ok := parsePOSIXFlags(fs, args, os.Stdout, os.Stderr, usage, "AEGISBOX_APPROVE_FLAGS", "aegisbox approve --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
 	socketPath, err := ipc.DefaultSocketPath()
@@ -43,7 +51,7 @@ func runApprove(ctx context.Context, args []string) error {
 	}
 
 	if *listFlag {
-		return listPendingApprovals(ctx, client)
+		return listPendingApprovals(ctx, client, *asJSON, *quiet)
 	}
 
 	decision := "APPROVE"
@@ -59,18 +67,25 @@ func runApprove(ctx context.Context, args []string) error {
 		}
 
 		if len(resp.Approvals) == 0 {
-			fmt.Println("No pending approval requests found.")
+			if *asJSON {
+				fmt.Println(`{"pending":0,"approvals":[]}`)
+				return nil
+			}
+			if !*quiet {
+				fmt.Println("No pending approval requests found.")
+			}
 			return nil
 		}
 
-		// Sort by timestamp descending to find latest
 		sort.Slice(resp.Approvals, func(i, j int) bool {
 			return resp.Approvals[i].TimestampNs > resp.Approvals[j].TimestampNs
 		})
 
 		interceptID = resp.Approvals[0].InterceptId
-		fmt.Printf("Selected latest intercept %s (tool: %s, severity: %s)\n",
-			interceptID, resp.Approvals[0].ToolName, resp.Approvals[0].Severity)
+		if !*asJSON && !*quiet {
+			fmt.Printf("Selected latest intercept %s (tool: %s, severity: %s)\n",
+				interceptID, resp.Approvals[0].ToolName, resp.Approvals[0].Severity)
+		}
 	} else if fs.NArg() > 0 {
 		interceptID = fs.Arg(0)
 	} else {
@@ -86,18 +101,42 @@ func runApprove(ctx context.Context, args []string) error {
 		return fmt.Errorf("decision rejected: %s", submitResp.ErrorMessage)
 	}
 
-	actionStr := "Approved"
-	if *denyFlag {
-		actionStr = "Denied"
+	if *asJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"intercept_id": interceptID,
+			"decision":     decision,
+			"scope":        *scopeFlag,
+			"acknowledged": true,
+		}, "", "  ")
+		fmt.Println(string(b))
+		return nil
 	}
-	fmt.Printf("✓ Successfully %s intercept %s [Scope: %s]\n", actionStr, interceptID, *scopeFlag)
+	if !*quiet {
+		actionStr := "Approved"
+		if *denyFlag {
+			actionStr = "Denied"
+		}
+		fmt.Printf("✓ Successfully %s intercept %s [Scope: %s]\n", actionStr, interceptID, *scopeFlag)
+	}
 	return nil
 }
 
-func listPendingApprovals(ctx context.Context, client *ipc.Client) error {
+func listPendingApprovals(ctx context.Context, client *ipc.Client, asJSON, quiet bool) error {
 	resp, err := client.ListPendingApprovals(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to fetch pending approvals: %w", err)
+	}
+
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"pending": len(resp.Approvals), "approvals": resp.Approvals}, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	if quiet {
+		for _, app := range resp.Approvals {
+			fmt.Println(app.InterceptId)
+		}
+		return nil
 	}
 
 	if len(resp.Approvals) == 0 {

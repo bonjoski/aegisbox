@@ -9,10 +9,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // DefaultSocketPath returns the standard secure location of the aegisboxd IPC socket.
 func DefaultSocketPath() (string, error) {
+	if env := strings.TrimSpace(os.Getenv("AEGISBOX_HOME")); env != "" {
+		return filepath.Join(filepath.Clean(env), "aegisboxd.sock"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to determine user home directory: %w", err)

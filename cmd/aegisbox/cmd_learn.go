@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/bonjoski/aegisbox/pkg/learn"
@@ -25,19 +26,20 @@ func runLearn(ctx context.Context, args []string) error {
 	check := fs.Bool("check", false, "Verify the 5-line paved-road fix turns the kata green (or evaluate edited --workspace)")
 	why := fs.Bool("why", false, "Show the full threat model and real-world precedent")
 	jsonOut := fs.Bool("json", false, "Output structured JSON")
+	quiet := fs.Bool("quiet", false, "Suppress non-essential output")
+	fs.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
 	useOllama := fs.Bool("ollama", false, "Use local loopback Ollama (127.0.0.1:11434) instead of offline DeterministicMockLLM")
 	ollamaModel := fs.String("ollama-model", "llama3.2", "Local Ollama model tag when --ollama is set")
 	traceDir := fs.String("trace-dir", "", "Override Tinmind JSONL trace output directory")
 	workspaceDir := fs.String("workspace", "", "Editable kata workspace directory (inspected on --check via os.OpenRoot)")
 	exportDir := fs.String("export-dir", "", "Export self-contained toy vulnerable handler + README into a clean 0700 workspace")
 
-	fs.Usage = func() {
-		fmt.Println("Usage: aegisbox learn [list|<kata-id>] [--export-dir <dir>] [--workspace <dir>] [--check] [--why] [--json] [--ollama]")
-		fs.PrintDefaults()
-	}
-
-	if err := fs.Parse(reordered); err != nil {
-		return err
+	const usage = "Usage: aegisbox learn [list|<kata-id>] [--export-dir <dir>] [--workspace <dir>] [--check] [--why] [--json] [-q] [--ollama]"
+	if code, ok := parsePOSIXFlags(fs, reordered, os.Stdout, os.Stderr, usage, "AEGISBOX_LEARN_FLAGS", "aegisbox learn --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
 	engine := learn.NewEngine()
@@ -93,7 +95,7 @@ func runLearn(ctx context.Context, args []string) error {
 			return err
 		}
 		fmt.Println(string(data))
-	} else {
+	} else if !*quiet {
 		fmt.Print(learn.FormatKataResult(res, *why))
 	}
 

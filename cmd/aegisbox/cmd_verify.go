@@ -18,19 +18,21 @@ func runVerify(ctx context.Context, args []string) error {
 	concurrency := verifyFlags.Int("concurrency", 4, "Maximum concurrent microVM verification slots (default 4)")
 	strict := verifyFlags.Bool("strict", false, "Fail with exit code 2 if any finding is confirmed exploitable")
 	jsonOutput := verifyFlags.Bool("json", false, "Output verification results in JSON format")
+	quiet := verifyFlags.Bool("quiet", false, "Suppress non-essential output")
+	verifyFlags.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
 
-	verifyFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox verify --sarif <file.sarif> [--workspace <path>] [--concurrency 4] [--strict] [--json]")
-		verifyFlags.PrintDefaults()
+	const usage = "Usage: aegisbox verify --sarif <file.sarif> [--workspace <path>] [--concurrency 4] [--strict] [--json] [-q]\n\nRun Open Verification Pipeline: ingest SARIF findings and replay exploits in MicroVM."
+	if code, ok := parsePOSIXFlags(verifyFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_VERIFY_FLAGS", "aegisbox verify --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
-	if err := verifyFlags.Parse(args); err != nil {
-		return err
-	}
+	useJSON := *jsonOutput || wantsJSONOutput(args, os.Getenv)
 
 	if *sarifPath == "" {
-		verifyFlags.Usage()
-		return fmt.Errorf("--sarif <path> is required")
+		return exitWithCode(2, "--sarif <path> is required (run 'aegisbox verify --help')", false)
 	}
 
 	findings, err := verify.ParseSARIFFile(*sarifPath)
@@ -39,9 +41,9 @@ func runVerify(ctx context.Context, args []string) error {
 	}
 
 	if len(findings) == 0 {
-		if *jsonOutput {
+		if useJSON {
 			fmt.Println("[]")
-		} else {
+		} else if !*quiet {
 			fmt.Println("No findings detected in SARIF document.")
 		}
 		return nil
@@ -60,13 +62,13 @@ func runVerify(ctx context.Context, args []string) error {
 		}
 	}
 
-	if *jsonOutput {
+	if useJSON {
 		data, err := json.MarshalIndent(results, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed marshaling JSON output: %w", err)
 		}
 		fmt.Println(string(data))
-	} else {
+	} else if !*quiet {
 		fmt.Printf("Aegisbox Open Verification Pipeline: %d findings evaluated\n", len(results))
 		fmt.Printf("Workspace: %s | Max VM Concurrency: %d\n\n", *workspace, *concurrency)
 
@@ -86,7 +88,7 @@ func runVerify(ctx context.Context, args []string) error {
 	}
 
 	if *strict && exploitableCount > 0 {
-		os.Exit(2)
+		return exitWithCode(2, "", true)
 	}
 
 	return nil

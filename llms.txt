@@ -1,28 +1,31 @@
-# Aegisbox
+# Aegisbox (`bonjoski/aegisbox` v0.9.6)
 
-> Hardware-isolated microVM execution sandbox and adversarial range engine for AI agents using libkrun, macOS Hypervisor, and ephemeral COW workspaces.
+> Hardware-isolated microVM execution sandbox and adversarial range engine for AI agents using libkrun, macOS Hypervisor, and ephemeral CoW workspaces.
 
 ## Core Capabilities
 - Hardware MicroVM Boundary: Libkrun / Apple Hypervisor Framework / Linux KVM with sub-100ms boot times.
-- Copy-On-Write (COW) Shadow Workspaces: Protects host repository; mutations trapped in disposable overlay mounts.
-- Cockpit Desktop UI: Visualizer to inspect active VM instances, telemetry, and live git diffs.
-- Artex Adversarial Range Engine: Built-in red-team testbed executing synthetic prompt injection, container breakout, and PTY hijack vectors.
+- Copy-On-Write (CoW) Shadow Workspaces: Protects host repository; mutations trapped in disposable overlay mounts until explicitly reviewed (`diff`) and promoted (`apply` / `diff --apply`).
+- Artex Adversarial Range & AI-Safety Harness: Red-team testbed and local kata runner (`test --ai-safety`, `replay`, `benchmark`, `matrix`, `verify`).
 - SPIFFE Workload Integration: Validates short-lived agent SVIDs via Locksmith SPIFFE CA.
 
-## CLI Usage
-- `aegisbox exec -- <command>`: Executes command inside an isolated microVM.
-- `aegisbox diff`: Displays live git diff of changes made inside the COW workspace.
-- `aegisbox approve`: Merges approved COW modifications back to host repository.
-- `aegisbox range --all`: Executes adversarial range attack simulations.
-- `aegisbox doctor [--json] [--allow-degraded-local]`: Validates host hypervisor, Netgate packet filter (`/sbin/pfctl` / `nftables`), Git CoW, `aegisboxd.sock`, and `LOCKSMITH_SOCKET` prerequisites (`AEG-01` fail-closed: exits `2` unless hardware microVM + packet filter are verified or `--allow-degraded-local` is explicitly opted in).
+## Complete CLI Subcommands (All Support POSIX `--help` on STDOUT `exit 0`)
+- `doctor [--json] [--allow-degraded-local]`: `AEG-01` fail-closed readiness probe (`exit 2` unless Hypervisor + `/sbin/pfctl`/`nftables` verified or opted in).
+- `vet [--check-pkgs] [--offline] [--strict] [--json] [-q] [cmd | - | -- <cmd...>]`: Pre-flight shell AST + Argus slopsquat check.
+- `exec` (`run`): Run a command in an ephemeral shadowed CoW workspace (reads stay isolated unless `--apply`).
+- `diff [--session <id>] [--apply] [--json] [-q]` / `apply`: Inspect quarantined workspace changes and optionally promote to host (`apply` is an alias for `diff --apply`).
+- `approve [--list | --last | <intercept-id>] [--deny] [--json] [-q]`: Headlessly approve/deny intercepted MCP tool calls on `aegisboxd` (distinct from workspace `diff`/`apply`).
+- `gc [--dry-run] [--max-age <dur>] [--json] [-q]`: Symlink-safe cleanup (`os.Lstat`) of orphaned CoW overlays, `aegisbox-*` temp worktrees, and dead `aegisboxd.sock`.
+- `daemon <status|health [--wait]|logs|start|stop>` / `status`: Manage headless `aegisboxd` orchestration daemon.
+- `vm <list|stop <vm-id>> [--json] [-q]` / `profile <get|set <name>> [--json] [-q]`: Inspect/control active microVMs and containment profiles.
+- `verify --sarif <file>`, `range`, `test`, `replay`, `learn`, `explain`, `benchmark`, `matrix`, `policy`, `mcp`, `completion`, `version [--json] [-q]`.
+- Interactive `[interactive]` UIs: `monitor [--non-interactive]`, `cockpit [--non-interactive]` (fail closed `exit 2` under `--non-interactive`).
 
 ## Key Sockets & Paths
-- Daemon Socket: `~/.aegisbox/aegisboxd.sock`
+- Home / Socket: `$AEGISBOX_HOME` (default `~/.aegisbox`), Daemon Socket `~/.aegisbox/aegisboxd.sock`
 - Guest vsock: CID 2, port 1024
-- Documentation: README.md & AGENTS.md
+- Docs: `README.md`, `AGENTS.md`, `docs/use-cases/README.md`
 
-
-## Paved-Road Integration (`2026-11-22`: Katas, AI-Safety Harness, Opaque Leases & `BLPR-v1`)
+## Paved-Road Integration (`BLPR-v1`, `UB-CLI-v2`, `UB-MCP-v1`)
 - Offline security katas & AI-app unit tests: `aegisbox learn list`, `aegisbox learn <kata-id>`, `aegisbox test --ai-safety [--probes-file] [--json]`
-- Progressive disclosure: `aegisbox explain [topic] [--json]` & `UB-CLI-v2` `FixForwardError`
-- MCP (`UB-MCP-v1`): `aegisbox_exec` accepts `workspace`, `session_id`, `secret_leases[]`, `emit_receipt`; redeems opaque leases directly over `LOCKSMITH_SOCKET` (zero subprocesses, `[]byte` `clear()`), blocks stdout secret leaks (`exit_code: 40`), and emits signed `BLPR-v1` receipts.
+- Progressive disclosure & machine errors: `aegisbox explain [topic] [--json]` & `UB-CLI-v2` `FixForwardError` on STDERR (`AEGISBOX_OUTPUT=json` or `--json`)
+- MCP (`UB-MCP-v1`): `aegisbox_exec` accepts `workspace`, `session_id`, `secret_leases[]`, `emit_receipt`; redeems opaque leases over `LOCKSMITH_SOCKET`, blocks stdout secret leaks (`exit_code: 40`), and emits signed `BLPR-v1` receipts.

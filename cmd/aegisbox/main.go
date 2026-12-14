@@ -8,9 +8,7 @@ import (
 	"strings"
 
 	"github.com/bonjoski/aegisbox/pkg/ux"
-	"github.com/bonjoski/aegisbox/pkg/version"
 )
-
 
 func main() {
 	if len(os.Args) < 2 {
@@ -25,105 +23,55 @@ func main() {
 	case "doctor":
 		os.Exit(runDoctor(ctx, os.Args[2:]))
 	case "vet":
-		if err := runVet(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runVet(ctx, os.Args[2:]))
 	case "exec", "run":
-		if err := runExec(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runExec(ctx, os.Args[2:]))
 	case "status":
-		if err := runDaemon(ctx, []string{"status"}); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runDaemon(ctx, append([]string{"status"}, os.Args[2:]...)))
 	case "range":
-		if err := runRange(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runRange(ctx, os.Args[2:]))
 	case "test":
-		if err := runTest(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runTest(ctx, os.Args[2:]))
 	case "learn":
-		if err := runLearn(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runLearn(ctx, os.Args[2:]))
 	case "explain":
 		if err := runExplain(os.Args[2:]); err != nil {
 			os.Exit(1)
 		}
 	case "diff":
-		if err := runDiff(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runDiff(ctx, os.Args[2:]))
+	case "apply":
+		handleSubcommandErr(runDiff(ctx, append([]string{"--apply"}, os.Args[2:]...)))
+	case "gc":
+		handleSubcommandErr(runGC(ctx, os.Args[2:]))
 	case "benchmark":
-		if err := runBenchmark(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runBenchmark(ctx, os.Args[2:]))
 	case "matrix":
-		if err := runMatrix(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runMatrix(ctx, os.Args[2:]))
 	case "monitor":
-		if err := runMonitor(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runMonitor(ctx, os.Args[2:]))
 	case "daemon":
-		if err := runDaemon(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runDaemon(ctx, os.Args[2:]))
 	case "vm":
-		if err := runVM(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runVM(ctx, os.Args[2:]))
 	case "approve":
-		if err := runApprove(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runApprove(ctx, os.Args[2:]))
 	case "cockpit":
-		if err := runCockpit(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runCockpit(ctx, os.Args[2:]))
 	case "profile":
-		if err := runProfile(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runProfile(ctx, os.Args[2:]))
 	case "policy":
 		os.Exit(runPolicy(os.Args[2:]))
 	case "replay":
 		os.Exit(runReplay(ctx, os.Args[2:]))
 	case "mcp":
-		if err := runMCP(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runMCP(ctx, os.Args[2:]))
 	case "verify":
-		if err := runVerify(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runVerify(ctx, os.Args[2:]))
 	case "completion":
-		if err := runCompletion(ctx, os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
+		handleSubcommandErr(runCompletion(ctx, os.Args[2:]))
 	case "version", "--version", "-v":
-		fmt.Println(version.Full())
+		os.Exit(runVersion(os.Args[2:], os.Stdout, os.Stderr))
 	case "help", "--help", "-h":
 		printUsage()
 	default:
@@ -163,39 +111,40 @@ func printUsage() {
 Usage:
   aegisbox <command> [arguments]
 
-Commands:
-  doctor     Run diagnostic environment checks (Hypervisor, KVM, Apple VZ, Git, Network)
-  vet        Run pre-flight AST analysis and Argus package slopsquatting audit on a command
-  verify     Run Open Verification Pipeline: ingest SARIF findings and replay exploits in MicroVM
-  exec       Execute a command inside an ephemeral shadowed CoW workspace
-  range      Run an adversarial task pinned to a target host with canary tripwires
-  test       Execute adversarial range tests or local AI-safety unit tests (--ai-safety, --probes-file)
-  replay     Run deterministic policy replay corpus (.replay.jsonl) or freeze Tinmind traces into fixtures
-  learn      Run 2-minute offline interactive security katas (list, <kata-id>, --export-dir, --workspace, --check, --why)
-  explain    Explain Aegisbox security concepts in UB-CLI-v2 format (microvm, katas, ai-safety, loopback, cow, degraded-local)
-  benchmark  Run adversarial red-team benchmark evaluation suite against sandbox defenses
-  matrix     Run parallel multi-agent evaluation matrix across isolated shadow worktrees
-  mcp        Start headless Model Context Protocol server for IDEs (Cursor, Claude, AGY)
-  diff       Inspect or apply workspace changes made during an aegisbox session
-  monitor    Launch real-time security telemetry & MicroVM resource monitor
-  cockpit    Launch the Aegisbox Cockpit desktop observability application
-  daemon     Manage the headless aegisboxd orchestration service (status, start, stop)
-  vm         Inspect and terminate active microVM instances via aegisboxd
-  approve    Review and approve/deny intercepted MCP tool calls headlessly
-  profile    Inspect and switch active security containment profiles (permissive, standard, microvm-hardened)
-  completion Generate shell autocompletion script (bash, zsh, fish)
-  version    Show aegisbox version information
+Start Here (3-Step Isolated Workflow):
+  1. doctor     Verify Hypervisor, /sbin/pfctl, Git CoW & daemon readiness (AEG-01 fail-closed)
+  2. exec       Run a command inside an ephemeral shadowed CoW MicroVM (host untouched)
+  3. diff       Inspect quarantined workspace delta; run 'aegisbox apply' [mutates-host] to promote
 
+Pre-Flight, Katas & Verification:
+  vet           Pre-flight AST analysis & Argus package slopsquatting audit (supports '-', '--')
+  verify        Ingest SARIF findings and replay exploits inside ephemeral MicroVMs
+  range         Run an adversarial task pinned to a target host with canary tripwires
+  test          Execute adversarial range or AI-safety unit tests (--ai-safety, --probes-file)
+  replay        Run deterministic policy replay corpus (.replay.jsonl) or freeze Tinmind traces
+  learn         Run 2-minute offline interactive security katas (list, <kata-id>, --check)
+  explain       Explain Aegisbox security concepts in UB-CLI-v2 format
+  benchmark     Run adversarial red-team benchmark suite against sandbox defenses
+  matrix        Run parallel multi-agent evaluation matrix across isolated shadow worktrees
+  policy        Check policy schema and rules
+
+Operations, Daemon & Host Mutations:
+  apply         [mutates-host] Apply inspected CoW workspace changes back to the host repo
+  approve       Headlessly approve/deny intercepted MCP tool calls (aegisbox mcp / aegisboxd)
+  mcp           Start headless Model Context Protocol server for IDEs
+  daemon        Manage aegisboxd service (status, health [--wait], logs, start, stop)
+  vm            Inspect and terminate active microVM instances via aegisboxd
+  profile       Inspect and switch active security containment profiles
+  gc            Reap orphaned CoW overlays, temp worktrees, and dead daemon sockets (--dry-run)
+  monitor       [interactive] Launch real-time security telemetry & MicroVM monitor
+  cockpit       [interactive] Launch Aegisbox Cockpit desktop observability app
+  completion    Generate shell completion script (bash, zsh, fish)
+  version       Show CLI, Go runtime, and daemon version information (--json)
 
 Examples:
-  aegisbox doctor
-  aegisbox vet "pip install torch-hallucinated-package && python3 exploit.py"
-  aegisbox exec --apply "go build ./..."
-  aegisbox range --target 10.200.5.42:443 -- nmap -p 443 10.200.5.42
-  aegisbox test range --scenario artex-machine-speed --strict
-  aegisbox test --ai-safety --target http://127.0.0.1:8080/api/chat
-  aegisbox learn list
-  aegisbox learn kata-03-rag-injection --check
-  aegisbox benchmark --concurrency=4 --strict`)
+  aegisbox doctor --json
+  aegisbox vet -- "pip install some-pkg && python3 script.py"
+  aegisbox exec -- "go build ./..."
+  aegisbox diff && aegisbox diff --apply
+  aegisbox gc --dry-run --json`)
 }
-

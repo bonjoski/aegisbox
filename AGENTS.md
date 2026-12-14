@@ -18,7 +18,7 @@ When working in `aegisbox`, you act as the **Lead Virtualization & MicroVM Syste
 1. **Hardware Virtualization Boundary:**
    - Every Tier 2 execution must run inside an isolated microVM powered by `libkrun` (Apple Hypervisor Framework on macOS, KVM on Linux). User code and package managers NEVER execute directly on the host kernel.
 2. **Copy-on-Write (COW) Shadow Workspaces:**
-   - Host source code directories must be mounted into the guest microVM as read-only base layers. All writes accumulate in an ephemeral COW overlay (`pkg/workspace`). Changes are never committed to the host filesystem without explicit human approval (`aegisbox approve`).
+   - Host source code directories must be mounted into the guest microVM as read-only base layers. All writes accumulate in an ephemeral COW overlay (`pkg/workspace`). Changes are never committed to the host filesystem without explicit review (`aegisbox diff`) and promotion (`aegisbox apply` / `aegisbox diff --apply`). Headless MCP tool intercepts use `aegisbox approve`.
 3. **Multi-Agent VM Concurrency ($N=8$):**
    - Supports up to 8 concurrent microVMs without host thrashing. Uses microVM pre-warming pools and ephemeral port mapping to eliminate port collisions.
 4. **Network Pinning & Hermeticity:**
@@ -107,11 +107,15 @@ golangci-lint run
 # Execute command inside microVM
 ./bin/aegisbox exec -- npm install express
 
-# Inspect shadow workspace deltas
+# Inspect and apply shadow workspace deltas
 ./bin/aegisbox diff
+./bin/aegisbox diff --apply   # or: ./bin/aegisbox apply
 
-# Commit shadow workspace deltas to host repository
-./bin/aegisbox approve
+# Reap orphaned overlays & stale sockets
+./bin/aegisbox gc --dry-run --json
+
+# Headlessly approve/deny intercepted MCP tool calls
+./bin/aegisbox approve --list --json
 
 # Run synthetic adversarial range suite
 ./bin/aegisbox range --all

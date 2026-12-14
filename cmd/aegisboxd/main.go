@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -85,11 +86,8 @@ func main() {
 
 	// Run background workspace scavenger for orphaned sessions >24h old
 	go func() {
-		home, _ := os.UserHomeDir()
-		if home != "" {
-			sessionsDir := fmt.Sprintf("%s/.aegisbox/sessions", home)
-			_, _ = workspace.ScavengeOrphanedSessions(sessionsDir, 24*time.Hour)
-		}
+		sessionsDir := filepath.Join(filepath.Dir(socketPath), "sessions")
+		_, _ = workspace.ScavengeOrphanedSessions(sessionsDir, 24*time.Hour)
 	}()
 
 	if *foregroundFlag {

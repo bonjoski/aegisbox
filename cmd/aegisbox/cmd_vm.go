@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -13,37 +16,46 @@ import (
 )
 
 func runVM(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return printVMUsage()
+	const usage = `Manage active microVMs via aegisboxd.
+
+Usage:
+  aegisbox vm <list|stop <vm-id>> [--json] [-q]
+
+Commands:
+  list, ls         List all running microVM instances
+  stop <vm-id>     Terminate a running microVM instance`
+
+	if len(args) == 0 || hasPOSIXHelpFlag([]string{args[0]}) || strings.EqualFold(args[0], "help") {
+		fmt.Fprintln(os.Stdout, usage)
+		return exitHelp()
 	}
 
 	sub := args[0]
+	fs := flag.NewFlagSet("vm "+sub, flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	quiet := fs.Bool("quiet", false, "Suppress non-essential output")
+	fs.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
+	if code, ok := parsePOSIXFlags(fs, args[1:], os.Stdout, os.Stderr, usage, "AEGISBOX_VM_FLAGS", "aegisbox vm --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
+	}
+
 	switch sub {
 	case "list", "ls":
-		return vmList(ctx)
+		return vmList(ctx, *asJSON, *quiet)
 	case "stop":
-		if len(args) < 2 {
+		if fs.NArg() < 1 {
 			return fmt.Errorf("usage: aegisbox vm stop <vm-id>")
 		}
-		return vmStop(ctx, args[1])
+		return vmStop(ctx, fs.Arg(0), *asJSON, *quiet)
 	default:
 		return fmt.Errorf("unknown vm subcommand %q", sub)
 	}
 }
 
-func printVMUsage() error {
-	fmt.Println(`Manage active microVMs via aegisboxd.
-
-Usage:
-  aegisbox vm <command>
-
-Commands:
-  list, ls         List all running microVM instances
-  stop <vm-id>     Terminate a running microVM instance`)
-	return nil
-}
-
-func vmList(ctx context.Context) error {
+func vmList(ctx context.Context, asJSON, quiet bool) error {
 	socketPath, err := ipc.DefaultSocketPath()
 	if err != nil {
 		return err
@@ -67,6 +79,18 @@ func vmList(ctx context.Context) error {
 		return fmt.Errorf("failed to list microVMs: %w", err)
 	}
 
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"instances": resp.Instances, "count": len(resp.Instances)}, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	if quiet {
+		for _, inst := range resp.Instances {
+			fmt.Println(inst.VmId)
+		}
+		return nil
+	}
+
 	if len(resp.Instances) == 0 {
 		fmt.Println("No active microVM instances.")
 		return nil
@@ -85,7 +109,7 @@ func vmList(ctx context.Context) error {
 	return w.Flush()
 }
 
-func vmStop(ctx context.Context, vmID string) error {
+func vmStop(ctx context.Context, vmID string, asJSON, quiet bool) error {
 	socketPath, err := ipc.DefaultSocketPath()
 	if err != nil {
 		return err
@@ -105,8 +129,8 @@ func vmStop(ctx context.Context, vmID string) error {
 	}
 
 	resp, err := client.StopVM(dialCtx, &ipcv1.StopVMRequest{
-		VmId:               vmID,
-		Force:              true,
+		VmId:              vmID,
+		Force:             true,
 		DiscardCowOverlay: true,
 	})
 	if err != nil {
@@ -117,6 +141,13 @@ func vmStop(ctx context.Context, vmID string) error {
 		return fmt.Errorf("failed to stop microVM: %s", resp.FailureReason)
 	}
 
-	fmt.Printf("Terminated microVM %s\n", vmID)
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"vm_id": vmID, "terminated": true}, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	if !quiet {
+		fmt.Printf("Terminated microVM %s\n", vmID)
+	}
 	return nil
 }

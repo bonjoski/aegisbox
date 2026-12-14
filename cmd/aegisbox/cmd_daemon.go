@@ -3,50 +3,92 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/ipc"
+	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
 func runDaemon(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return printDaemonUsage()
+	if len(args) == 0 || hasPOSIXHelpFlag([]string{args[0]}) || strings.EqualFold(args[0], "help") {
+		printDaemonUsage(os.Stdout)
+		return nil
 	}
 
 	sub := args[0]
 	switch sub {
 	case "status":
-		return daemonStatus(ctx)
+		return daemonStatus(ctx, args[1:], os.Stdout, os.Stderr)
+	case "health":
+		code := executeDaemonHealth(ctx, args[1:], os.Stdout, os.Stderr)
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return nil
+	case "logs":
+		code := executeDaemonLogs(args[1:], os.Stdout, os.Stderr)
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return nil
 	case "start":
 		return daemonStart(ctx, args[1:])
 	case "stop":
-		return daemonStop(ctx)
+		return daemonStop(ctx, args[1:], os.Stdout, os.Stderr)
 	default:
-		return fmt.Errorf("unknown daemon subcommand %q", sub)
+		if strings.HasPrefix(sub, "-") {
+			ffe := &ux.FixForwardError{
+				Tool:           "aegisbox",
+				Code:           "AEGISBOX_DAEMON_UNKNOWN_FLAG",
+				Summary:        fmt.Sprintf("Unknown daemon flag %q", sub),
+				RemediationCmd: "aegisbox daemon --help",
+				WhyOneLiner:    "Pass a daemon sub-action (status, health, logs, start, stop) before sub-action flags.",
+				ExitCode:       2,
+			}
+			_ = ffe.Render(os.Stderr, wantsJSONOutput(args, os.Getenv), false)
+			return exitWithCode(2, "", true)
+		}
+		return fmt.Errorf("unknown daemon subcommand %q (expected status, health, logs, start, stop)", sub)
 	}
 }
 
-func printDaemonUsage() error {
-	fmt.Println(`Manage the headless Aegisbox orchestration daemon (aegisboxd).
+func printDaemonUsage(w io.Writer) {
+	_, _ = fmt.Fprintln(w, `Manage the headless Aegisbox orchestration daemon (aegisboxd).
 
 Usage:
   aegisbox daemon <command> [flags]
 
 Commands:
-  status   Check if aegisboxd is running and display session/feature status
-  start    Launch aegisboxd in the background (pass --allow-degraded-local to permit degraded host-OS sandbox)
+  status   Check if aegisboxd is running and display session/feature status [--json] [-q]
+  health   Verify daemon heartbeat readiness [--wait] [--timeout 5s] [--json] [-q]
+  logs     Display tail of ~/.aegisbox/aegisboxd.log [--lines 50] [--json]
+  start    Launch aegisboxd in the background (pass --allow-degraded-local if degraded)
   stop     Gracefully terminate the running aegisboxd service`)
-	return nil
 }
 
-func daemonStatus(ctx context.Context) error {
+func daemonStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon status", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Emit daemon status as JSON")
+	quiet := fs.Bool("quiet", false, "Suppress non-essential output")
+	fs.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
+	if code, ok := parsePOSIXFlags(fs, args, stdout, stderr, "Usage: aegisbox daemon status [--json] [-q]", "AEGISBOX_DAEMON_FLAGS", "aegisbox daemon status --json"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return nil
+	}
+
 	socketPath, err := ipc.DefaultSocketPath()
 	if err != nil {
 		return err
@@ -57,7 +99,19 @@ func daemonStatus(ctx context.Context) error {
 
 	client, err := ipc.NewClient(dialCtx, socketPath)
 	if err != nil {
-		fmt.Printf("● aegisboxd is NOT running (could not connect to %s)\n", socketPath)
+		if *asJSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"running":     false,
+				"healthy":     false,
+				"socket_path": socketPath,
+				"error":       err.Error(),
+			}, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(b))
+			return nil
+		}
+		if !*quiet {
+			_, _ = fmt.Fprintf(stdout, "● aegisboxd is NOT running (could not connect to %s)\n", socketPath)
+		}
 		return nil
 	}
 	defer client.Close()
@@ -72,8 +126,23 @@ func daemonStatus(ctx context.Context) error {
 		return fmt.Errorf("failed to query daemon heartbeat: %w", err)
 	}
 
-	fmt.Printf("● aegisboxd is RUNNING\n\n")
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	if *asJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"running":            true,
+			"healthy":            hb.IsHealthy,
+			"socket_path":        socketPath,
+			"daemon_version":     resp.DaemonVersion,
+			"supported_features": resp.SupportedFeatures,
+		}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+		return nil
+	}
+	if *quiet {
+		return nil
+	}
+
+	_, _ = fmt.Fprintf(stdout, "● aegisboxd is RUNNING\n\n")
+	w := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(w, "  Daemon Version:\t%s\n", resp.DaemonVersion)
 	fmt.Fprintf(w, "  Socket Path:\t%s\n", socketPath)
 	fmt.Fprintf(w, "  Health Status:\t%v\n", hb.IsHealthy)
@@ -82,13 +151,205 @@ func daemonStatus(ctx context.Context) error {
 	return nil
 }
 
+func executeDaemonHealth(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("daemon health", flag.ContinueOnError)
+	wait := fs.Bool("wait", false, "Wait up to --timeout for daemon heartbeat readiness")
+	timeout := fs.Duration("timeout", 5*time.Second, "Wait timeout when --wait is enabled")
+	asJSON := fs.Bool("json", false, "Emit structured JSON readiness status")
+	quiet := fs.Bool("quiet", false, "Suppress output (exit code only)")
+	fs.BoolVar(quiet, "q", false, "Suppress output (alias)")
+	if code, ok := parsePOSIXFlags(fs, args, stdout, stderr, "Usage: aegisbox daemon health [--wait] [--timeout 5s] [--json] [-q]", "AEGISBOX_DAEMON_FLAGS", "aegisbox daemon health --json"); !ok {
+		return code
+	}
+
+	socketPath, err := ipc.DefaultSocketPath()
+	if err != nil {
+		return 1
+	}
+
+	checkOnce := func() (bool, string, string) {
+		dialCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		client, dErr := ipc.NewClient(dialCtx, socketPath)
+		if dErr != nil {
+			return false, "", dErr.Error()
+		}
+		defer client.Close()
+		authResp, aErr := client.Authenticate(dialCtx, version.Version)
+		if aErr != nil {
+			return false, "", aErr.Error()
+		}
+		hb, hErr := client.Heartbeat(dialCtx)
+		if hErr != nil {
+			return false, authResp.DaemonVersion, hErr.Error()
+		}
+		return hb.IsHealthy, authResp.DaemonVersion, ""
+	}
+
+	healthy, dVer, lastErr := checkOnce()
+	if !healthy && *wait {
+		deadline := time.Now().Add(*timeout)
+		for time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+			healthy, dVer, lastErr = checkOnce()
+			if healthy {
+				break
+			}
+		}
+	}
+
+	if *asJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"healthy":        healthy,
+			"socket_path":    socketPath,
+			"daemon_version": dVer,
+			"error":          lastErr,
+		}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+	} else if !*quiet {
+		if healthy {
+			_, _ = fmt.Fprintf(stdout, "✓ aegisboxd healthy (%s, version=%s)\n", socketPath, dVer)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "⚠ aegisboxd unhealthy (%s): %s\n", socketPath, lastErr)
+		}
+	}
+	if !healthy {
+		return 1
+	}
+	return 0
+}
+
+func executeDaemonLogs(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("daemon logs", flag.ContinueOnError)
+	linesCount := fs.Int("lines", 50, "Number of trailing log lines to emit")
+	asJSON := fs.Bool("json", false, "Emit log tail as JSON")
+	quiet := fs.Bool("quiet", false, "Suppress header line")
+	fs.BoolVar(quiet, "q", false, "Suppress header line (alias)")
+	if code, ok := parsePOSIXFlags(fs, args, stdout, stderr, "Usage: aegisbox daemon logs [--lines 50] [--json] [-q]", "AEGISBOX_DAEMON_FLAGS", "aegisbox daemon logs --lines 50"); !ok {
+		return code
+	}
+
+	homeDir, err := aegisboxHomeDir()
+	if err != nil {
+		return 1
+	}
+	useJSON := *asJSON || wantsJSONOutput(args, os.Getenv)
+	logPath := filepath.Join(homeDir, "aegisboxd.log")
+	if hfi, hErr := os.Lstat(homeDir); hErr != nil {
+		if errors.Is(hErr, os.ErrNotExist) {
+			if useJSON {
+				b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": false, "lines": []string{}}, "", "  ")
+				_, _ = fmt.Fprintln(stdout, string(b))
+				return 0
+			}
+			if !*quiet {
+				_, _ = fmt.Fprintf(stdout, "No daemon log found at %s\n", logPath)
+			}
+			return 0
+		}
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Failed inspecting daemon home %s: %v", homeDir, hErr),
+			RemediationCmd: "aegisbox doctor --json",
+			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked home/log paths fail-closed.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2
+	} else if hfi.Mode()&os.ModeSymlink != 0 {
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Refused symlinked daemon home %s", homeDir),
+			RemediationCmd: "AEGISBOX_HOME=~/.aegisbox aegisbox daemon logs",
+			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2
+	}
+
+	homeRoot, rErr := os.OpenRoot(homeDir)
+	if rErr != nil {
+		return 2
+	}
+	defer func() { _ = homeRoot.Close() }()
+
+	fi, lErr := homeRoot.Lstat("aegisboxd.log")
+	if lErr != nil {
+		if errors.Is(lErr, os.ErrNotExist) {
+			if useJSON {
+				b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": false, "lines": []string{}}, "", "  ")
+				_, _ = fmt.Fprintln(stdout, string(b))
+				return 0
+			}
+			if !*quiet {
+				_, _ = fmt.Fprintf(stdout, "No daemon log found at %s\n", logPath)
+			}
+			return 0
+		}
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Failed inspecting daemon log %s: %v", logPath, lErr),
+			RemediationCmd: "aegisbox doctor --json",
+			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked log files fail-closed.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Refused unsafe non-regular/symlink daemon log %s", logPath),
+			RemediationCmd: fmt.Sprintf("rm -f %q", logPath),
+			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2
+	}
+
+	f, oErr := homeRoot.Open("aegisboxd.log")
+	if oErr != nil {
+		return 2
+	}
+	defer f.Close()
+	if openedFI, fErr := f.Stat(); fErr != nil || !openedFI.Mode().IsRegular() {
+		return 2
+	}
+	raw, _ := io.ReadAll(io.LimitReader(f, 512*1024))
+	allLines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(allLines) == 1 && allLines[0] == "" {
+		allLines = nil
+	}
+	n := *linesCount
+	if n > 0 && len(allLines) > n {
+		allLines = allLines[len(allLines)-n:]
+	}
+	if useJSON {
+		b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": true, "lines": allLines}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+		return 0
+	}
+	if !*quiet {
+		_, _ = fmt.Fprintf(stdout, "📄 %s (last %d lines)\n", logPath, len(allLines))
+	}
+	for _, line := range allLines {
+		_, _ = fmt.Fprintln(stdout, line)
+	}
+	return 0
+}
+
 func daemonStart(ctx context.Context, extraArgs []string) error {
 	socketPath, err := ipc.DefaultSocketPath()
 	if err != nil {
 		return err
 	}
 
-	// Check if already running
 	dialCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	client, err := ipc.NewClient(dialCtx, socketPath)
 	cancel()
@@ -98,16 +359,14 @@ func daemonStart(ctx context.Context, extraArgs []string) error {
 		return nil
 	}
 
-	// Find aegisboxd executable
 	daemonBin, err := exec.LookPath("aegisboxd")
 	if err != nil {
-		// Fallback to executable directory
 		self, _ := os.Executable()
 		candidate := fmt.Sprintf("%s/aegisboxd", os.Getenv("GOPATH")+"/bin")
 		if _, err := os.Stat(candidate); err == nil {
 			daemonBin = candidate
 		} else {
-			daemonBin = self + "d" // e.g. /usr/local/bin/aegisboxd
+			daemonBin = self + "d"
 		}
 	}
 
@@ -119,7 +378,6 @@ func daemonStart(ctx context.Context, extraArgs []string) error {
 		return fmt.Errorf("failed to spawn aegisboxd: %w", err)
 	}
 
-	// Detect rapid process termination (e.g. fatal prerequisite failure)
 	exited := make(chan error, 1)
 	go func() {
 		exited <- cmd.Wait()
@@ -133,14 +391,24 @@ func daemonStart(ctx context.Context, extraArgs []string) error {
 		}
 		return fmt.Errorf("aegisboxd failed to start: %w", waitErr)
 	case <-time.After(350 * time.Millisecond):
-		// Process is still running
 	}
 
 	fmt.Printf("Started aegisboxd (PID %d)\n", cmd.Process.Pid)
 	return nil
 }
 
-func daemonStop(ctx context.Context) error {
+func daemonStop(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("daemon stop", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Emit stop status as JSON")
+	quiet := fs.Bool("quiet", false, "Suppress non-essential output")
+	fs.BoolVar(quiet, "q", false, "Suppress non-essential output (alias)")
+	if code, ok := parsePOSIXFlags(fs, args, stdout, stderr, "Usage: aegisbox daemon stop [--json] [-q]", "AEGISBOX_DAEMON_FLAGS", "aegisbox daemon stop --json"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return nil
+	}
+
 	socketPath, err := ipc.DefaultSocketPath()
 	if err != nil {
 		return err
@@ -159,6 +427,13 @@ func daemonStop(ctx context.Context) error {
 		return fmt.Errorf("failed to authenticate with daemon: %w", err)
 	}
 
-	fmt.Println("Sent shutdown signal to aegisboxd.")
+	if *asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"stopped": true, "socket_path": socketPath}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+		return nil
+	}
+	if !*quiet {
+		_, _ = fmt.Fprintln(stdout, "Sent shutdown signal to aegisboxd.")
+	}
 	return nil
 }

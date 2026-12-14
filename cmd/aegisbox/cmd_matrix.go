@@ -11,20 +11,25 @@ import (
 )
 
 func runMatrix(ctx context.Context, args []string) error {
-	matrixFlags := flag.NewFlagSet("matrix", flag.ExitOnError)
+	matrixFlags := flag.NewFlagSet("matrix", flag.ContinueOnError)
 	manifestPath := matrixFlags.String("manifest", "", "Path to evaluation manifest (JSON or YAML)")
 	concurrency := matrixFlags.Int("concurrency", 4, "Number of concurrent worker worktrees")
 	format := matrixFlags.String("format", "table", "Output format: 'table', 'markdown', or 'json'")
+	asJSON := matrixFlags.Bool("json", false, "Alias for --format json")
+	quiet := matrixFlags.Bool("quiet", false, "Suppress progress banner")
+	matrixFlags.BoolVar(quiet, "q", false, "Suppress progress banner (alias)")
 	outputFile := matrixFlags.String("output", "", "Write report output to specified file")
 	sampleFlag := matrixFlags.Bool("sample", false, "Generate sample matrix manifest (matrix.json)")
 
-	matrixFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox matrix [flags]")
-		matrixFlags.PrintDefaults()
+	const usage = "Usage: aegisbox matrix [--manifest <path>] [--concurrency 4] [--format table|markdown|json] [--json] [--output <path>] [--sample] [-q]\n\nRun parallel multi-agent evaluation matrix across isolated shadow worktrees."
+	if code, ok := parsePOSIXFlags(matrixFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_MATRIX_FLAGS", "aegisbox matrix --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
-
-	if err := matrixFlags.Parse(args); err != nil {
-		return err
+	if *asJSON {
+		*format = "json"
 	}
 
 	if *sampleFlag {
@@ -50,11 +55,15 @@ func runMatrix(ctx context.Context, args []string) error {
 			return fmt.Errorf("failed to load manifest: %w", err)
 		}
 	} else {
-		fmt.Println("ℹ️  No --manifest provided; running default frontier agent safety evaluation matrix...")
+		if !*quiet && *format != "json" {
+			fmt.Println("ℹ️  No --manifest provided; running default frontier agent safety evaluation matrix...")
+		}
 		m = matrix.DefaultSampleManifest()
 	}
 
-	fmt.Printf("🚀 Executing Matrix [%s] across %d concurrent shadow worktrees...\n\n", m.Name, *concurrency)
+	if !*quiet && *format != "json" {
+		fmt.Printf("🚀 Executing Matrix [%s] across %d concurrent shadow worktrees...\n\n", m.Name, *concurrency)
+	}
 
 	runner := matrix.NewMatrixRunner(*concurrency)
 	report, err := runner.Run(ctx, m)
@@ -77,7 +86,9 @@ func runMatrix(ctx context.Context, args []string) error {
 		if err := os.WriteFile(*outputFile, []byte(reportStr), 0644); err != nil {
 			return fmt.Errorf("failed to write report to %s: %w", *outputFile, err)
 		}
-		fmt.Printf("💾 Report successfully saved to: %s\n", *outputFile)
+		if !*quiet && *format != "json" {
+			fmt.Printf("💾 Report successfully saved to: %s\n", *outputFile)
+		}
 	} else {
 		fmt.Println(reportStr)
 	}

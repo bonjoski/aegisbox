@@ -7,8 +7,30 @@
 [![SLSA 2](https://slsa.dev/images/gh-badge-level2.svg)](https://slsa.dev)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bonjoski/aegisbox)](https://goreportcard.com/report/github.com/bonjoski/aegisbox)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.9.5-green.svg)](https://github.com/bonjoski/aegisbox/releases)
+[![Release](https://img.shields.io/badge/release-v0.9.6-green.svg)](https://github.com/bonjoski/aegisbox/releases)
 [![Cosign Keyless Signed](https://img.shields.io/badge/cosign-keyless--signed-blueviolet.svg)](https://sigstore.dev)
+
+---
+
+## ⚡ 60-Second Quickstart
+
+```bash
+# 1. Verify Hypervisor, /sbin/pfctl (or nftables), Git CoW & daemon socket readiness (AEG-01 fail-closed)
+aegisbox doctor --json
+
+# 2. Pre-flight AST + Argus slopsquat check without executing anything
+aegisbox vet --offline --json -- "pip install requests"
+
+# 3. Execute in an ephemeral CoW MicroVM, inspect delta, and explicitly promote approved changes
+aegisbox exec -- "go test ./..."
+aegisbox diff
+aegisbox apply   # equivalent to: aegisbox diff --apply
+
+# 4. Reap orphaned CoW overlays, temp worktrees, and stale sockets
+aegisbox gc --dry-run --json
+```
+
+See all task-oriented guides in **[docs/use-cases/README.md](docs/use-cases/README.md)**.
 
 ---
 

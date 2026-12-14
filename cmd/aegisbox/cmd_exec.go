@@ -17,6 +17,7 @@ import (
 	"github.com/bonjoski/aegisbox/pkg/pty"
 	"github.com/bonjoski/aegisbox/pkg/telemetry"
 	"github.com/bonjoski/aegisbox/pkg/tui"
+	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/vmm"
 	"github.com/bonjoski/aegisbox/pkg/workspace"
 )
@@ -62,7 +63,7 @@ func shellQuoteArgv(argv []string) string {
 }
 
 func runExec(ctx context.Context, args []string) error {
-	execFlags := flag.NewFlagSet("exec", flag.ExitOnError)
+	execFlags := flag.NewFlagSet("exec", flag.ContinueOnError)
 	apply := execFlags.Bool("apply", false, "Apply workspace changes back to host workspace on success")
 	skipVet := execFlags.Bool("skip-vet", false, "Skip pre-flight Argus AST inspection")
 	maskPatterns := execFlags.String("mask", ".git/**,.env*,.github/workflows/**", "Comma-separated path patterns to mask")
@@ -89,13 +90,12 @@ func runExec(ctx context.Context, args []string) error {
 	var proxyHeaderFlags stringSliceFlag
 	execFlags.Var(&proxyHeaderFlags, "proxy-header", "Set custom upstream authentication header: --proxy-header <ENV_KEY>=<HEADER>[:bearer|raw] (e.g. CORP_KEY=X-Custom-Bearer:bearer)")
 
-	execFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox exec [flags] \"<command>\"")
-		execFlags.PrintDefaults()
-	}
-
-	if err := execFlags.Parse(args); err != nil {
-		return err
+	const usage = "Usage: aegisbox exec [flags] [--] \"<command>\"\n\nExecute a command inside an ephemeral shadowed CoW workspace isolated by MicroVM (or --engine airlock)."
+	if code, ok := parsePOSIXFlags(execFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_EXEC_FLAGS", "aegisbox exec --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
 	switch *engineFlag {
@@ -131,8 +131,16 @@ func runExec(ctx context.Context, args []string) error {
 		cmdArgs = cmdArgs[1:]
 	}
 	if len(cmdArgs) < 1 {
-		execFlags.Usage()
-		return fmt.Errorf("no command provided to execute")
+		ffe := ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_EXEC_MISSING_COMMAND",
+			Summary:        "No command provided to execute",
+			RemediationCmd: `aegisbox exec -- "go test ./..."`,
+			WhyOneLiner:    "Supply a quoted command or positional argv after '--'.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(os.Stderr, wantsJSONOutput(args, os.Getenv), false)
+		return exitWithCode(2, "", true)
 	}
 
 	// Build structured argv without unquoted strings.Join shell flattening

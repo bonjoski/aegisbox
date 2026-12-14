@@ -4,24 +4,42 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+
+	"github.com/bonjoski/aegisbox/pkg/ux"
 )
 
 func runCockpit(ctx context.Context, args []string) error {
-	cockpitFlags := flag.NewFlagSet("cockpit", flag.ExitOnError)
+	return executeCockpit(ctx, args, os.Stdout, os.Stderr)
+}
+
+func executeCockpit(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	cockpitFlags := flag.NewFlagSet("cockpit", flag.ContinueOnError)
 	detach := cockpitFlags.Bool("detach", false, "Run Aegisbox Cockpit detached in the background")
 	cockpitFlags.BoolVar(detach, "d", false, "Run Aegisbox Cockpit detached in the background (shorthand)")
+	nonInteractive := cockpitFlags.Bool("non-interactive", false, "Fail fast with exit 2 instead of launching GUI app")
+	asJSON := cockpitFlags.Bool("json", false, "Emit structured JSON error envelopes under --non-interactive")
 
-	cockpitFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox cockpit [flags]")
-		cockpitFlags.PrintDefaults()
+	const usage = "Usage: aegisbox cockpit [--detach|-d] [--non-interactive] [--json]\n\nLaunch the Aegisbox Cockpit desktop observability application."
+	if code, ok := parsePOSIXFlags(cockpitFlags, args, stdout, stderr, usage, "AEGISBOX_COCKPIT_FLAGS", "aegisbox cockpit --help"); !ok {
+		return exitWithCode(code, "", true)
 	}
 
-	if err := cockpitFlags.Parse(args); err != nil {
-		return err
+	if isNonInteractiveEnv(*nonInteractive) {
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_NON_INTERACTIVE_REQUIRED",
+			Summary:        "aegisbox cockpit requires a desktop GUI session (blocked under --non-interactive)",
+			RemediationCmd: "aegisbox daemon status --json",
+			WhyOneLiner:    "Use CLI diagnostics (`doctor --json`, `daemon status --json`) in headless or CI environments.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, *asJSON || wantsJSONOutput(args, os.Getenv), false)
+		return exitWithCode(2, "", true)
 	}
 
 	cockpitPath, isAppBundle, err := findAegisboxCockpit()

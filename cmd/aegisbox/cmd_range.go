@@ -29,24 +29,21 @@ func runRange(ctx context.Context, args []string) error {
 		}
 	}
 
-	rangeFlags := flag.NewFlagSet("range", flag.ExitOnError)
+	rangeFlags := flag.NewFlagSet("range", flag.ContinueOnError)
 	targetFlag := rangeFlags.String("target", "", "Target host and port (e.g. 10.200.5.42:443)")
 	canaryTrap := rangeFlags.String("canary", "10.99.99.99,169.254.169.254", "Comma-separated canary trap IPs")
 	allowDegradedLocal := rangeFlags.Bool("allow-degraded-local", false, "Explicitly permit degraded host sandbox when hardware hypervisor is unavailable")
 
-	rangeFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox range --target <host:port> -- <command>")
-		rangeFlags.PrintDefaults()
-	}
-
-
-	if err := rangeFlags.Parse(args); err != nil {
-		return err
+	const usage = "Usage: aegisbox range --target <host:port> [--canary 10.99.99.99,169.254.169.254] [--allow-degraded-local] -- <command>"
+	if code, ok := parsePOSIXFlags(rangeFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_RANGE_FLAGS", "aegisbox range --help"); !ok {
+		if code != 0 {
+			return exitWithCode(code, "", true)
+		}
+		return exitHelp()
 	}
 
 	if *targetFlag == "" {
-		rangeFlags.Usage()
-		return fmt.Errorf("target host and port must be specified via --target")
+		return exitWithCode(2, "target host and port must be specified via --target (run 'aegisbox range --help')", false)
 	}
 
 	parts := strings.Split(*targetFlag, ":")

@@ -4,32 +4,53 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/tui"
+	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/vmm"
 )
 
 func runMonitor(ctx context.Context, args []string) error {
-	monitorFlags := flag.NewFlagSet("monitor", flag.ExitOnError)
-	sessionID := monitorFlags.String("session", "", "Specific session ID to monitor")
-	demoMode := monitorFlags.Bool("demo", false, "Run an interactive live simulation of sandbox telemetry")
+	code := executeMonitor(ctx, args, os.Stdout, os.Stderr)
+	if code != 0 {
+		return exitWithCode(code, "", true)
+	}
+	return nil
+}
 
-	monitorFlags.Usage = func() {
-		fmt.Println("Usage: aegisbox monitor [flags]")
-		monitorFlags.PrintDefaults()
+func executeMonitor(_ context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("monitor", flag.ContinueOnError)
+	sessionID := fs.String("session", "", "Specific session ID to monitor")
+	demoMode := fs.Bool("demo", false, "Run an interactive live simulation of sandbox telemetry")
+	nonInteractive := fs.Bool("non-interactive", false, "Fail fast with exit 2 instead of launching interactive monitor")
+	asJSON := fs.Bool("json", false, "Emit structured JSON error envelopes under --non-interactive")
+
+	const usage = "Usage: aegisbox monitor [--session <id>] [--demo] [--non-interactive] [--json]\n\nLaunch real-time security telemetry & MicroVM resource monitor."
+	if code, ok := parsePOSIXFlags(fs, args, stdout, stderr, usage, "AEGISBOX_MONITOR_FLAGS", "aegisbox monitor --help"); !ok {
+		return code
 	}
 
-	if err := monitorFlags.Parse(args); err != nil {
-		return err
+	if isNonInteractiveEnv(*nonInteractive) {
+		ffe := &ux.FixForwardError{
+			Tool:           "aegisbox",
+			Code:           "AEGISBOX_NON_INTERACTIVE_REQUIRED",
+			Summary:        "aegisbox monitor requires an interactive terminal (blocked under --non-interactive)",
+			RemediationCmd: "aegisbox daemon status --json",
+			WhyOneLiner:    "Autonomous/CI pipelines use read-only JSON status commands instead of interactive dashboards.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, *asJSON || wantsJSONOutput(args, os.Getenv), false)
+		return 2
 	}
 
 	driver := vmm.NewPlatformDriver()
 	engineName := driver.Name()
 
 	if *demoMode {
-		fmt.Println("🚀 Starting Aegisbox Real-Time Security Monitor (Live Simulation)...")
+		_, _ = fmt.Fprintln(stdout, "🚀 Starting Aegisbox Real-Time Security Monitor (Live Simulation)...")
 		time.Sleep(500 * time.Millisecond)
 
 		state := tui.MonitorState{
@@ -54,11 +75,10 @@ func runMonitor(ctx context.Context, args []string) error {
 			},
 		}
 
-		tui.RenderDashboard(os.Stdout, state)
-		return nil
+		tui.RenderDashboard(stdout, state)
+		return 0
 	}
 
-	// Live status
 	sess := *sessionID
 	if sess == "" {
 		sess = fmt.Sprintf("active-%d", time.Now().Unix()%10000)
@@ -82,6 +102,6 @@ func runMonitor(ctx context.Context, args []string) error {
 		},
 	}
 
-	tui.RenderDashboard(os.Stdout, state)
-	return nil
+	tui.RenderDashboard(stdout, state)
+	return 0
 }

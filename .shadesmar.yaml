@@ -1,0 +1,13 @@
+controls:
+  - match: ipc.DialSecureIPC
+    badge: ipc_auth
+  - match: rootRemoveTreeNoSymlinks
+    badge: fs_confinement
+  - match: rootTreeSizeNoSymlinks
+    badge: fs_confinement
+  - match: rejectSymlinkComponents
+    badge: fs_confinement
+  - match: NewLoopbackPinnedHTTPClient
+    badge: loopback_guard
+  - match: isStrictLoopbackAddr
+    badge: loopback_guard

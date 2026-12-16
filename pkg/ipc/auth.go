@@ -71,18 +71,66 @@ func (s *TokenStore) WriteAdminSecretFile(socketPath string) error {
 		return nil
 	}
 	adminPath := AdminTokenFilePath(socketPath)
-	if err := os.MkdirAll(filepath.Dir(adminPath), 0700); err != nil {
-		return fmt.Errorf("failed creating admin token directory: %w", err)
+	clean, parentDir, base, err := validateConfinedBase(adminPath)
+	if err != nil {
+		return fmt.Errorf("invalid admin token path: %w", err)
 	}
+	parentRoot, err := openConfinedParentDir(parentDir, 0700, true)
+	if err != nil {
+		return fmt.Errorf("failed confining admin token directory: %w", err)
+	}
+	defer parentRoot.Close()
+
+	if fi, lErr := parentRoot.Lstat(base); lErr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("security violation: refusing non-regular or symlinked admin capability file %s", clean)
+		}
+	} else if !os.IsNotExist(lErr) {
+		return fmt.Errorf("failed stating admin capability file %s: %w", clean, lErr)
+	}
+
 	s.mu.RLock()
 	secret := s.adminSecret
 	s.mu.RUnlock()
 
-	if err := os.WriteFile(adminPath, []byte(secret), 0600); err != nil {
-		return fmt.Errorf("failed writing admin capability file %s: %w", adminPath, err)
+	var randSuffix [8]byte
+	if _, rErr := rand.Read(randSuffix[:]); rErr != nil {
+		return fmt.Errorf("failed generating temp file entropy: %w", rErr)
 	}
+	tmpName := fmt.Sprintf(".%s.tmp.%s", base, hex.EncodeToString(randSuffix[:]))
+	f, err := parentRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return fmt.Errorf("failed creating temp admin capability file %s: %w", clean, err)
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = parentRoot.Remove(tmpName)
+		}
+	}()
+
+	if _, err := f.Write([]byte(secret)); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed writing admin capability file %s: %w", clean, err)
+	}
+	if err := f.Chmod(0600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed enforcing 0600 mode on admin capability file %s: %w", clean, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("failed syncing admin capability file %s: %w", clean, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("failed closing admin capability file %s: %w", clean, err)
+	}
+	if err := parentRoot.Rename(tmpName, base); err != nil {
+		return fmt.Errorf("failed committing admin capability file %s: %w", clean, err)
+	}
+	cleanupTmp = false
+
 	s.mu.Lock()
-	s.adminFile = adminPath
+	s.adminFile = clean
 	s.mu.Unlock()
 	return nil
 }
@@ -96,7 +144,7 @@ func (s *TokenStore) CleanupAdminSecretFile() error {
 	if adminPath == "" {
 		return nil
 	}
-	if err := os.Remove(adminPath); err != nil && !os.IsNotExist(err) {
+	if err := RemoveConfinedFile(adminPath); err != nil {
 		return fmt.Errorf("failed removing admin capability file %s: %w", adminPath, err)
 	}
 	return nil

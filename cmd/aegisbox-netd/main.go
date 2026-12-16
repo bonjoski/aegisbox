@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 
 	"github.com/bonjoski/aegisbox/pkg/ipc"
@@ -14,10 +15,15 @@ import (
 	"google.golang.org/grpc"
 )
 
-const defaultNetdSocket = "/var/run/aegisbox-netd.sock"
+func defaultNetdSocketPath() string {
+	if runtime.GOOS == "linux" {
+		return "/run/aegisbox/aegisbox-netd.sock"
+	}
+	return "/var/run/aegisbox/aegisbox-netd.sock"
+}
 
 func main() {
-	socketPathFlag := flag.String("socket-path", defaultNetdSocket, "Path to the root-owned privileged netd Unix socket or Windows pipe")
+	socketPathFlag := flag.String("socket-path", defaultNetdSocketPath(), "Path to the root-owned privileged netd Unix socket or Windows pipe")
 	foregroundFlag := flag.Bool("foreground", false, "Run in foreground with verbose standard logging")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
@@ -68,7 +74,7 @@ func main() {
 	}
 
 	grpcServer.GracefulStop()
-	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+	if err := ipc.RemoveConfinedFile(socketPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("[WARN] Failed to unlink socket %s: %v", socketPath, err)
 	}
 

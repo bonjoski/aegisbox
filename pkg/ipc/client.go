@@ -89,7 +89,7 @@ func (c *Client) Authenticate(ctx context.Context, clientVersion string) (*ipcv1
 	sockPath := c.socketPath
 	c.mu.RUnlock()
 	if !workloadOnly && sockPath != "" {
-		if data, readErr := os.ReadFile(AdminTokenFilePath(sockPath)); readErr == nil {
+		if data, readErr := readConfinedRegularFile(AdminTokenFilePath(sockPath), 4096); readErr == nil {
 			loadedAdmin = strings.TrimSpace(string(data))
 		}
 	}
@@ -170,7 +170,7 @@ func (c *Client) StreamTelemetry(ctx context.Context, includeNetwork bool) (ipcv
 	c.mu.RUnlock()
 
 	req := &ipcv1.StreamTelemetryRequest{
-		SessionToken:          token,
+		SessionToken:         token,
 		IncludeNetworkEgress: includeNetwork,
 	}
 	return c.daemonClient.StreamTelemetry(c.withAuth(ctx), req)

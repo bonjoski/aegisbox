@@ -123,8 +123,8 @@ func main() {
 	supervisor.TeardownAll(teardownCtx)
 	_ = argusListener.Stop(teardownCtx)
 
-	// Unlink socket file
-	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+	// Unlink socket file via os.OpenRoot confinement
+	if err := ipc.RemoveConfinedFile(socketPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("[WARN] Failed to unlink socket %s: %v", socketPath, err)
 	}
 

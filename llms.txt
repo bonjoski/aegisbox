@@ -1,4 +1,4 @@
-# Aegisbox (`bonjoski/aegisbox` v0.9.7)
+# Aegisbox (`bonjoski/aegisbox` v0.9.8)
 
 > Hardware-isolated microVM execution sandbox and adversarial range engine for AI agents using libkrun, macOS Hypervisor, and ephemeral CoW workspaces.
 

@@ -70,6 +70,8 @@ func main() {
 		handleSubcommandErr(runMCP(ctx, os.Args[2:]))
 	case "verify":
 		handleSubcommandErr(runVerify(ctx, os.Args[2:]))
+	case "aivss":
+		handleSubcommandErr(runAIVSS(ctx, os.Args[2:]))
 	case "completion":
 		handleSubcommandErr(runCompletion(ctx, os.Args[2:]))
 	case "version", "--version", "-v":
@@ -121,6 +123,7 @@ Start Here (3-Step Isolated Workflow):
 Pre-Flight, Katas & Verification:
   vet           Pre-flight AST analysis & Argus package slopsquatting audit (supports '-', '--')
   verify        Ingest SARIF findings and replay exploits inside ephemeral MicroVMs
+  aivss         Score OWASP AIVSS v1.0 vectors with fail-closed BLPR-v1 DSSE evidence
   range         Run an adversarial task pinned to a target host with canary tripwires
   test          Execute adversarial range or AI-safety unit tests (--ai-safety, --probes-file)
   replay        Run deterministic policy replay corpus (.replay.jsonl) or freeze Tinmind traces

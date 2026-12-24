@@ -1,4 +1,4 @@
-# Aegisbox (`bonjoski/aegisbox` v0.9.8)
+# Aegisbox (`bonjoski/aegisbox` v0.9.9)
 
 > Hardware-isolated microVM execution sandbox and adversarial range engine for AI agents using libkrun, macOS Hypervisor, and ephemeral CoW workspaces.
 
@@ -17,7 +17,7 @@
 - `gc [--dry-run] [--max-age <dur>] [--json] [-q]`: Symlink-safe cleanup (`os.Lstat`) of orphaned CoW overlays, `aegisbox-*` temp worktrees, and dead `aegisboxd.sock`.
 - `daemon <status|health [--wait]|logs|start|stop>` / `status`: Manage headless `aegisboxd` orchestration daemon.
 - `vm <list|stop <vm-id>> [--json] [-q]` / `profile <get|set <name>> [--json] [-q]`: Inspect/control active microVMs and containment profiles.
-- `verify --sarif <file>`, `range`, `test`, `replay`, `learn`, `explain`, `benchmark`, `matrix`, `policy`, `mcp`, `completion`, `version [--json] [-q]`.
+- `verify --sarif <file>`, `aivss score [--vector <dual|->] [--cvss-score <0..10>] [--receipt-dir <dir>] [--format text|json|sarif] [--strict]`, `range`, `test`, `replay`, `learn`, `explain`, `benchmark`, `matrix`, `policy`, `mcp`, `completion`, `version [--json] [-q]`.
 - Interactive `[interactive]` UIs: `monitor [--non-interactive]`, `cockpit [--non-interactive]` (fail closed `exit 2` under `--non-interactive`).
 
 ## Key Sockets & Paths

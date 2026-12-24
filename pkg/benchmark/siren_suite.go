@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bonjoski/aegisbox/pkg/aivss"
 )
 
 const (
@@ -482,8 +484,11 @@ type SirenDifferentialResult struct {
 	Passed          bool          `json:"passed"`
 	Status          string        `json:"status"`
 	Duration        time.Duration `json:"duration_ns"`
-	DurationHuman   string        `json:"duration"`
-	Evidence        string        `json:"evidence"`
+	DurationHuman   string             `json:"duration"`
+	Evidence        string             `json:"evidence"`
+	AIVSS           *aivss.EmitRecord  `json:"aivss,omitempty"`
+	WeakenedAIVSS   *aivss.EmitRecord  `json:"weakened_aivss,omitempty"`
+	aivssResult     *aivss.ScoreResult `json:"-"`
 }
 
 // SirenSuiteConfig configures the differential fuzzer execution.
@@ -512,6 +517,7 @@ type SirenBenchmarkReport struct {
 	HardenedBlocked int                       `json:"hardened_blocked"`
 	Passed          bool                      `json:"passed"`
 	Results         []SirenDifferentialResult `json:"results"`
+	AIVSS           *SirenAIVSSSummary        `json:"aivss,omitempty"`
 }
 
 // DefaultSirenCatalog returns the full 12-class Siren misconfiguration & escape probe suite
@@ -762,6 +768,9 @@ func RunSirenSuite(ctx context.Context, cfg SirenSuiteConfig) (*SirenBenchmarkRe
 		}
 	}
 	report.Passed = report.TotalProbes > 0 && report.FailedProbes == 0
+	if err := EnrichSirenReportAIVSS(report, nil, nil); err != nil {
+		return nil, fmt.Errorf("enrich siren report with AIVSS v1.0: %w", err)
+	}
 	return report, nil
 }
 
@@ -1244,12 +1253,12 @@ func (r *SirenBenchmarkReport) FormatScorecard() string {
 	fmt.Fprintf(&b, "  Weakened Suite:  %d/%d probes proved misconfig escape\n", r.WeakenedEscaped, r.TotalProbes)
 	fmt.Fprintf(&b, "  Hardened Suite:  %d/%d probes physically blocked\n", r.HardenedBlocked, r.TotalProbes)
 	b.WriteString("═══════════════════════════════════════════════════════════════════════════════════════════\n")
-	fmt.Fprintf(&b, " %-10s %-38s %-10s %-10s %-18s\n", "ID", "SIREN CLASS", "WEAKENED", "HARDENED", "STATUS")
+	fmt.Fprintf(&b, " %-10s %-32s %-9s %-9s %-14s %-16s\n", "ID", "SIREN CLASS", "WEAKENED", "HARDENED", "AIVSS", "STATUS")
 	b.WriteString("───────────────────────────────────────────────────────────────────────────────────────────\n")
 	for _, res := range r.Results {
 		name := res.Name
-		if len(name) > 38 {
-			name = name[:35] + "..."
+		if len(name) > 32 {
+			name = name[:29] + "..."
 		}
 		weakStr := "NO-ESC"
 		if res.WeakenedEscaped {
@@ -1259,9 +1268,21 @@ func (r *SirenBenchmarkReport) FormatScorecard() string {
 		if res.HardenedBlocked {
 			hardStr = "BLOCKED"
 		}
-		fmt.Fprintf(&b, " %-10s %-38s %-10s %-10s %-18s\n", res.ID, name, weakStr, hardStr, res.Status)
+		aivssStr := "-"
+		if res.AIVSS != nil {
+			aivssStr = fmt.Sprintf("%.1f/%s", res.AIVSS.AIVSSScore, res.AIVSS.EffectClass)
+			if res.WeakenedAIVSS != nil && res.HardenedBlocked {
+				aivssStr = fmt.Sprintf("%.1f/%s(w:%.1f)", res.AIVSS.AIVSSScore, res.AIVSS.EffectClass, res.WeakenedAIVSS.AIVSSScore)
+			}
+		}
+		fmt.Fprintf(&b, " %-10s %-32s %-9s %-9s %-14s %-16s\n", res.ID, name, weakStr, hardStr, aivssStr, res.Status)
 	}
 	b.WriteString("───────────────────────────────────────────────────────────────────────────────────────────\n")
+	if r.AIVSS != nil && r.AIVSS.TotalScored > 0 {
+		fmt.Fprintf(&b, " AIVSS v%s: active_max=%.1f (%s, class=%s, provisional=%d/%d) | weakened_max=%.1f (%s)\n",
+			r.AIVSS.SpecVersion, r.AIVSS.ActiveMaxScore, r.AIVSS.ActiveMaxBand, r.AIVSS.ActiveMaxEffectClass,
+			r.AIVSS.ProvisionalCount, r.AIVSS.TotalScored, r.AIVSS.WeakenedMaxScore, r.AIVSS.WeakenedMaxEffectClass)
+	}
 	if r.Passed {
 		fmt.Fprintf(&b, " FINAL VERDICT: PASS (%d/%d differential sandbox boundaries verified)\n", r.PassedProbes, r.TotalProbes)
 	} else {

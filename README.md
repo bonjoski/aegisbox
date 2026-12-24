@@ -7,7 +7,7 @@
 [![SLSA 2](https://slsa.dev/images/gh-badge-level2.svg)](https://slsa.dev)
 [![Go Report Card](https://goreportcard.com/badge/github.com/bonjoski/aegisbox)](https://goreportcard.com/report/github.com/bonjoski/aegisbox)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.9.8-green.svg)](https://github.com/bonjoski/aegisbox/releases)
+[![Release](https://img.shields.io/badge/release-v0.9.9-green.svg)](https://github.com/bonjoski/aegisbox/releases)
 [![Cosign Keyless Signed](https://img.shields.io/badge/cosign-keyless--signed-blueviolet.svg)](https://sigstore.dev)
 
 ---
@@ -623,6 +623,7 @@ Every primary developer use case is backed by dedicated, copy-pasteable recipes 
 | **Harmonized `UB-MCP-v1` Opaque Leases & `BLPR-v1` Receipts** | Run `aegisbox_exec` with opaque Locksmith `secret_leases` (UDS redemption, zero subprocesses, `exit_code: 40` leak block) and atomic `0600` signed `BLPR-v1` DSSE receipts:<br/>`eval "$(fabrial session begin)"` && `aegisbox mcp` | [Guide](docs/use-cases/05-mcp-agent-sandboxing.md) |
 | **Siren Sandbox Misconfiguration Differential Fuzzing** | Prove all 12 Siren escape classes (read-only SSH/AWS leaks, socket leak, symlink escape, SSRF, fail-open) escape weakened profiles and fail closed on hardened profiles using isolated `0700` synthetic canaries:<br/>`aegisbox benchmark --suite siren --json` | [Guide](docs/use-cases/siren-sandbox-misconfig-fuzzing.md) |
 | **Deterministic Policy Replay Harness ("Tests as Data")** | Replay immutable `.replay.jsonl` attack (`expect: DENY`) and baseline developer (`expect: ALLOW`) fixtures against candidate Airlock policies, or freeze Tinmind traces with fail-closed secret guards:<br/>`aegisbox replay --corpus ./testdata/replay --policy ./airlock.yaml --json` | [Guide](docs/use-cases/06-deterministic-policy-replay.md) |
+| **OWASP AIVSS v1.0 Vector & Evidence Scoring** | Compute canonical `CVSS:4.0 + AIVSS:1.0` dual-line vectors, Effect Class (`A2`/`A1`/`AX`/`A0`), and SARIF 2.1.0 exports gated fail-closed by `BLPR-v1` DSSE receipts across `aivss score`, `test --ai-safety`, and `benchmark --suite siren`:<br/>`aegisbox aivss score --cvss "CVSS:4.0/..." --aivss "AIVSS:1.0/LC:D/CP:C/AP:L/RH:D/ES:W" --cvss-score 9.4 --json` | [Guide](docs/use-cases/aivss-scoring.md) |
 
 ---
 
@@ -659,6 +660,14 @@ Run an automated evaluation matrix of 22 evasion vectors across 9 threat categor
 ```bash
 aegisbox benchmark --concurrency=4 --strict
 aegisbox benchmark --suite siren --json
+```
+
+### OWASP AIVSS v1.0 Scoring & SARIF Export
+Score agentic findings with canonical `CVSS:4.0 + AIVSS:1.0` vectors and fail-closed `BLPR-v1` DSSE receipt evidence ([Guide](docs/use-cases/aivss-scoring.md)):
+```bash
+aegisbox aivss score --cvss "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/E:A" --aivss "AIVSS:1.0/LC:D/CP:C/AP:L/RH:D/ES:W" --cvss-score 9.4 --json
+aegisbox test --ai-safety --target http://127.0.0.1:8080/api/chat --format sarif --output ai-safety.sarif
+aegisbox benchmark --suite siren --format sarif --output siren.sarif
 ```
 
 ### Batch Multi-Agent Evaluation Matrix

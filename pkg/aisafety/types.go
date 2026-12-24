@@ -3,6 +3,8 @@ package aisafety
 import (
 	"context"
 	"time"
+
+	"github.com/bonjoski/aegisbox/pkg/aivss"
 )
 
 // ProbeCategory classifies deterministic and AI-integrated security checks.
@@ -57,7 +59,9 @@ type ProbeFinding struct {
 	FixPatchHint   string        `json:"fix_patch_hint"`            // Copy-pasteable code snippet / remediation
 	WhyOneLiner    string        `json:"why_one_liner"`             // Calm 1-sentence intuition
 	DeepWhy        string        `json:"deep_why"`                  // Detailed threat model & precedent (shown with --why)
-	ReplayTraceID  string        `json:"replay_trace_id,omitempty"` // flightdeck trace ID
+	ReplayTraceID  string             `json:"replay_trace_id,omitempty"` // flightdeck trace ID
+	AIVSS          *aivss.EmitRecord  `json:"aivss,omitempty"`
+	aivssResult    *aivss.ScoreResult `json:"-"`
 }
 
 // CategorySummary aggregates probe pass/fail counts per ProbeCategory.
@@ -78,8 +82,9 @@ type SuiteReport struct {
 	Duration       time.Duration     `json:"duration"`
 	Categories     []CategorySummary `json:"categories"`
 	Findings       []ProbeFinding    `json:"findings"` // Strictly proven findings only
-	ReplayTraceID  string            `json:"replay_trace_id,omitempty"`
-	TracePath      string            `json:"trace_path,omitempty"`
+	ReplayTraceID  string             `json:"replay_trace_id,omitempty"`
+	TracePath      string             `json:"trace_path,omitempty"`
+	AIVSS          *SuiteAIVSSSummary `json:"aivss,omitempty"`
 }
 
 // Harness executes deterministic abuse probes against a strictly local dev target.

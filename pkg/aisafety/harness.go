@@ -142,7 +142,7 @@ func (h *DefaultHarness) RunSuiteWithReport(ctx context.Context, spec TargetSpec
 		orderedCats = append(orderedCats, *catStats[cat])
 	}
 
-	return &SuiteReport{
+	report := &SuiteReport{
 		Target:         spec,
 		IsolationMode:  isolationMode,
 		TotalProbes:    len(selectedProbes),
@@ -153,7 +153,11 @@ func (h *DefaultHarness) RunSuiteWithReport(ctx context.Context, spec TargetSpec
 		Findings:       provenFindings,
 		ReplayTraceID:  traceID,
 		TracePath:      tracePath,
-	}, nil
+	}
+	if err := EnrichSuiteReportAIVSS(report, nil, nil); err != nil {
+		return nil, fmt.Errorf("enrich AI-safety report with AIVSS v1.0: %w", err)
+	}
+	return report, nil
 }
 
 func verifyIsolationPosture(ctx context.Context, spec TargetSpec) (string, error) {
@@ -593,6 +597,15 @@ func FormatReport(report *SuiteReport, showWhy bool) string {
 			if showWhy && f.DeepWhy != "" {
 				fmt.Fprintf(&sb, "    Deep: %s\n", StripANSI(f.DeepWhy))
 			}
+			if f.AIVSS != nil {
+				if f.AIVSS.Provisional {
+					fmt.Fprintf(&sb, "    AIVSS: %.1f (%s, range [%.1f, %.1f], class=%s, provisional=true) | %s\n",
+						f.AIVSS.AIVSSScore, f.AIVSS.AIVSSBand, f.AIVSS.MinScore, f.AIVSS.MaxScore, f.AIVSS.EffectClass, f.AIVSS.AIVSSVector)
+				} else {
+					fmt.Fprintf(&sb, "    AIVSS: %.1f (%s, class=%s, CVSS=%.1f) | %s\n",
+						f.AIVSS.AIVSSScore, f.AIVSS.AIVSSBand, f.AIVSS.EffectClass, f.AIVSS.CVSSScore, f.AIVSS.AIVSSVector)
+				}
+			}
 			if f.ReplayTraceID != "" {
 				fmt.Fprintf(&sb, "    See:  Run `tinmind replay %s` to watch the exact call sequence (or --why).\n", f.ReplayTraceID)
 			}
@@ -601,6 +614,11 @@ func FormatReport(report *SuiteReport, showWhy bool) string {
 
 	fmt.Fprintf(&sb, "\nResult: %d passed, %d proven failure(s) (%s)\n",
 		report.PassedProbes, report.ProvenFailures, report.Duration.Round(time.Millisecond))
+	if report.AIVSS != nil && report.AIVSS.FindingsScored > 0 {
+		fmt.Fprintf(&sb, "AIVSS v%s: max=%.1f (%s, class=%s, scored=%d, provisional=%d)\n",
+			report.AIVSS.SpecVersion, report.AIVSS.MaxAIVSSScore, report.AIVSS.MaxAIVSSBand,
+			report.AIVSS.MaxEffectClass, report.AIVSS.FindingsScored, report.AIVSS.ProvisionalCount)
+	}
 	return sb.String()
 }
 

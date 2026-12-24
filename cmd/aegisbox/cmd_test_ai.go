@@ -4,14 +4,24 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/aisafety"
+	"github.com/bonjoski/aegisbox/pkg/aivss"
+	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
 func runTestAISafety(ctx context.Context, args []string) error {
+	return runTestAISafetyTo(ctx, args, os.Stdout, os.Stderr)
+}
+
+func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("test --ai-safety", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	_ = fs.Bool("ai-safety", true, "Run local AI-safety adversarial unit-test harness")
 	target := fs.String("target", "", "Strictly local HTTP endpoint (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...)")
 	mcpCmd := fs.String("mcp-cmd", "", "Local MCP STDIO server command to test (e.g. \"node ./dist/mcp-server.js\")")
@@ -19,18 +29,38 @@ func runTestAISafety(ctx context.Context, args []string) error {
 	categoriesFlag := fs.String("categories", "", "Comma-separated probe categories to run (default: all 6)")
 	probesFile := fs.String("probes-file", "", "Optional JSON custom probe pack (max 256KB, <=64 probes, os.OpenRoot symlink-safe)")
 	why := fs.Bool("why", false, "Include full threat breakdown and real-world precedent for proven failures")
-	jsonOut := fs.Bool("json", false, "Output structured JSON report")
+	jsonOut := fs.Bool("json", false, "Output structured JSON report (shorthand for --format json)")
+	formatFlag := fs.String("format", "", "Output format: text, json, or sarif (default: text)")
+	outputPath := fs.String("output", "", "Atomically write report output to path (0600, os.OpenRoot, no symlinks)")
+	receiptDir := fs.String("receipt-dir", "", "Optional session directory containing BLPR-v1 *.dsse.json receipts for AIVSS evidence")
+	trustStorePath := fs.String("trust-store", "", "Path to pinned public-key trust store JSON (required with --receipt-dir)")
+	subjectDigest := fs.String("subject-digest", "", "Expected 128-char lowercase hex SHA-512 subject digest (required with --receipt-dir)")
+	maxTTLFlag := fs.Duration("max-ttl", aivss.DefaultMaxReceiptTTL, "Maximum accepted BLPR-v1 receipt TTL (<= 24h)")
+	cnsa2Strict := fs.Bool("cnsa2-strict", false, "Reject legacy Ed25519 receipts (allow ML-DSA-87 only)")
 	allowDegradedLocal := fs.Bool("allow-degraded-local", false, "Explicitly permit degraded Tier-1 local containment when hardware microVM is unavailable")
 	timeout := fs.Duration("timeout", 30*time.Second, "Maximum per-suite execution timeout")
 	traceDir := fs.String("trace-dir", "", "Override Tinmind JSONL trace directory")
 
 	fs.Usage = func() {
-		fmt.Println("Usage: aegisbox test --ai-safety (--target <local-url> | --mcp-cmd <cmd>) [--probes-file <path>] [--why] [--json] [--allow-degraded-local]")
+		_, _ = fmt.Fprintln(stdout, "Usage: aegisbox test --ai-safety (--target <local-url> | --mcp-cmd <cmd>) [--probes-file <path>] [--why] [--json] [--format text|json|sarif] [--output <path>] [--allow-degraded-local]")
 		fs.PrintDefaults()
 	}
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	outFmt, err := resolveAIVSSFormat(*formatFlag, *jsonOut)
+	if err != nil {
+		return err
+	}
+	jsonErrMode := outFmt == "json" || (strings.TrimSpace(*formatFlag) == "" && wantsJSONOutput(args, os.Getenv))
+	claims, downgrades, blprFail := resolveOptionalBLPREvidence(
+		ctx, *receiptDir, *trustStorePath, *subjectDigest, *maxTTLFlag, *cnsa2Strict, "aegisbox test --ai-safety --help",
+	)
+	if blprFail != nil {
+		code := renderAIVSSError(stderr, jsonErrMode, blprFail.code, blprFail.summary, blprFail.fix, blprFail.why)
+		return exitWithCode(code, "", true)
 	}
 
 	spec := aisafety.TargetSpec{
@@ -83,15 +113,41 @@ func runTestAISafety(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(claims) > 0 || len(downgrades) > 0 {
+		if err := aisafety.EnrichSuiteReportAIVSS(report, claims, downgrades); err != nil {
+			return fmt.Errorf("failed to apply AIVSS evidence: %w", err)
+		}
+	}
 
-	if *jsonOut {
+	var outBytes []byte
+	switch outFmt {
+	case "json":
 		data, err := aisafety.FormatReportJSON(report)
 		if err != nil {
 			return fmt.Errorf("failed to encode AI-safety report as JSON: %w", err)
 		}
-		fmt.Println(string(data))
+		outBytes = append(data, '\n')
+	case "sarif":
+		data, err := aisafety.FormatReportSARIF(report, version.Version)
+		if err != nil {
+			return fmt.Errorf("failed to encode AI-safety report as SARIF: %w", err)
+		}
+		outBytes = data
+	default:
+		outBytes = []byte(aisafety.FormatReport(report, *why))
+	}
+
+	if outPath := strings.TrimSpace(*outputPath); outPath != "" {
+		if err := aivss.WriteFileAtomic(outPath, outBytes); err != nil {
+			return fmt.Errorf("failed writing AI-safety report to %q: %w", outPath, err)
+		}
+		if outFmt == "text" {
+			_, _ = fmt.Fprintf(stdout, "Wrote AI-safety %s report to %s\n", outFmt, ux.SanitizeSingleLine(outPath))
+		}
 	} else {
-		fmt.Print(aisafety.FormatReport(report, *why))
+		if _, err := stdout.Write(outBytes); err != nil {
+			return fmt.Errorf("failed writing AI-safety report: %w", err)
+		}
 	}
 
 	if report.ProvenFailures > 0 {

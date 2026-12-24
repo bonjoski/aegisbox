@@ -111,41 +111,11 @@ func executeAIVSSScore(ctx context.Context, args []string, stdin io.Reader, stdo
 			"aegisbox aivss score --help", "Dual vectors must be strict printable ASCII CVSS:4.0 + AIVSS:1.0 lines with a tenth-step CVSS score.")
 	}
 
-	var claims []aivss.EvidenceClaim
-	var resolverDowngrades []string
-	rDir := strings.TrimSpace(*receiptDir)
-	tsPath := strings.TrimSpace(*trustStorePath)
-	subj := strings.TrimSpace(*subjectDigest)
-
-	if rDir != "" || tsPath != "" || subj != "" {
-		if rDir == "" || tsPath == "" || subj == "" {
-			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_EVIDENCE_FLAGS",
-				"--receipt-dir, --trust-store, and --subject-digest must all be provided together",
-				"aegisbox aivss score --help",
-				"Evidence verification binds receipts to a pinned trust store and expected SHA-512 subject digest.")
-		}
-		ts, err := aivss.LoadTrustStore(tsPath)
-		if err != nil {
-			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_TRUST_STORE", err.Error(),
-				"aegisbox aivss score --help",
-				"Trust stores must be non-symlink 0600 JSON files <= 1 MiB with valid pinned ML-DSA-87 or Ed25519 keys.")
-		}
-		resolver, err := aivss.NewBLPRResolver(aivss.BLPRResolverOptions{
-			TrustStore:  ts,
-			MaxTTL:      *maxTTLFlag,
-			CNSA2Strict: *cnsa2Strict,
-		})
-		if err != nil {
-			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_RESOLVER_CONFIG", err.Error(),
-				"aegisbox aivss score --help",
-				"Verify --max-ttl is in (0, 24h] and the trust store contains valid pinned keys.")
-		}
-		claims, resolverDowngrades, err = resolver.ResolveDetailed(ctx, rDir, subj, time.Now().UTC())
-		if err != nil {
-			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_EVIDENCE_ERROR", err.Error(),
-				"aegisbox aivss score --help",
-				"Receipt directories must be real non-symlink directories with <= 64 regular 0600 *.dsse.json files (<= 1 MiB each).")
-		}
+	claims, resolverDowngrades, blprFail := resolveOptionalBLPREvidence(
+		ctx, *receiptDir, *trustStorePath, *subjectDigest, *maxTTLFlag, *cnsa2Strict, "aegisbox aivss score --help",
+	)
+	if blprFail != nil {
+		return renderAIVSSError(stderr, jsonErrMode, blprFail.code, blprFail.summary, blprFail.fix, blprFail.why)
 	}
 
 	res, err := aivss.ScoreWithEvidence(vec, claims, resolverDowngrades)
@@ -311,4 +281,74 @@ func renderAIVSSError(stderr io.Writer, asJSON bool, code, summary, fix, why str
 	}
 	_ = ffe.Render(stderr, asJSON, false)
 	return 2
+}
+
+type blprResolveFailure struct {
+	code    string
+	summary string
+	fix     string
+	why     string
+}
+
+func resolveOptionalBLPREvidence(
+	ctx context.Context,
+	receiptDir, trustStorePath, subjectDigest string,
+	maxTTL time.Duration,
+	cnsa2Strict bool,
+	helpCmd string,
+) ([]aivss.EvidenceClaim, []string, *blprResolveFailure) {
+	if maxTTL <= 0 || maxTTL > aivss.MaxAllowedReceiptTTL {
+		return nil, nil, &blprResolveFailure{
+			code:    "AEGISBOX_AIVSS_RESOLVER_CONFIG",
+			summary: fmt.Sprintf("--max-ttl %v out of bounds (0, %v]", maxTTL, aivss.MaxAllowedReceiptTTL),
+			fix:     helpCmd,
+			why:     "Verify --max-ttl is strictly positive and at most 24h.",
+		}
+	}
+	rDir := strings.TrimSpace(receiptDir)
+	tsPath := strings.TrimSpace(trustStorePath)
+	subj := strings.TrimSpace(subjectDigest)
+	if rDir == "" && tsPath == "" && subj == "" {
+		return nil, nil, nil
+	}
+	if rDir == "" || tsPath == "" || subj == "" {
+		return nil, nil, &blprResolveFailure{
+			code:    "AEGISBOX_AIVSS_EVIDENCE_FLAGS",
+			summary: "--receipt-dir, --trust-store, and --subject-digest must all be provided together",
+			fix:     helpCmd,
+			why:     "Evidence verification binds receipts to a pinned trust store and expected SHA-512 subject digest.",
+		}
+	}
+	ts, err := aivss.LoadTrustStore(tsPath)
+	if err != nil {
+		return nil, nil, &blprResolveFailure{
+			code:    "AEGISBOX_AIVSS_TRUST_STORE",
+			summary: err.Error(),
+			fix:     helpCmd,
+			why:     "Trust stores must be non-symlink 0600 JSON files <= 1 MiB with valid pinned ML-DSA-87 or Ed25519 keys.",
+		}
+	}
+	resolver, err := aivss.NewBLPRResolver(aivss.BLPRResolverOptions{
+		TrustStore:  ts,
+		MaxTTL:      maxTTL,
+		CNSA2Strict: cnsa2Strict,
+	})
+	if err != nil {
+		return nil, nil, &blprResolveFailure{
+			code:    "AEGISBOX_AIVSS_RESOLVER_CONFIG",
+			summary: err.Error(),
+			fix:     helpCmd,
+			why:     "Verify --max-ttl is in (0, 24h] and the trust store contains valid pinned keys.",
+		}
+	}
+	claims, downgrades, err := resolver.ResolveDetailed(ctx, rDir, subj, time.Now().UTC())
+	if err != nil {
+		return nil, nil, &blprResolveFailure{
+			code:    "AEGISBOX_AIVSS_EVIDENCE_ERROR",
+			summary: err.Error(),
+			fix:     helpCmd,
+			why:     "Receipt directories must be real non-symlink directories with <= 64 regular 0600 *.dsse.json files (<= 1 MiB each).",
+		}
+	}
+	return claims, downgrades, nil
 }

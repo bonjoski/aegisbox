@@ -469,18 +469,33 @@ func TestScoreRejectsInvalidInputsAndStructInjection(t *testing.T) {
 	if _, err := Score(unsetVec); err == nil {
 		t.Error("expected Score to reject zero CVSSScore on non-None impact vector")
 	}
+	if err := unsetVec.Validate(); err == nil {
+		t.Error("expected Vector.Validate to reject zero CVSSScore on non-None impact vector")
+	}
 
 	// Reject non-zero CVSSScore on all-None effective impact vector.
-	if _, err := Score(Vector{CVSSVector: allNoneCVSS, CVSSScore: 5.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}); err == nil {
+	allNoneNonZero := Vector{CVSSVector: allNoneCVSS, CVSSScore: 5.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}
+	if _, err := Score(allNoneNonZero); err == nil {
 		t.Error("expected Score to reject non-zero CVSSScore on all-None effective impact vector")
+	}
+	if err := allNoneNonZero.Validate(); err == nil {
+		t.Error("expected Vector.Validate to reject non-zero CVSSScore on all-None effective impact vector")
 	}
 
 	// Allow MVC:N overriding VC:H with CVSSScore 0.0; reject MSI:S with CVSSScore 0.0.
-	if _, err := Score(Vector{CVSSVector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N/MVC:N", CVSSScore: 0.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}); err != nil {
+	mvcNone := Vector{CVSSVector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N/MVC:N", CVSSScore: 0.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}
+	if _, err := Score(mvcNone); err != nil {
 		t.Errorf("expected MVC:N all-None vector with 0.0 to succeed: %v", err)
 	}
-	if _, err := Score(Vector{CVSSVector: allNoneCVSS + "/MSI:S", CVSSScore: 0.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}); err == nil {
+	if err := mvcNone.Validate(); err != nil {
+		t.Errorf("expected Vector.Validate to accept MVC:N all-None vector with 0.0: %v", err)
+	}
+	msiSafety := Vector{CVSSVector: allNoneCVSS + "/MSI:S", CVSSScore: 0.0, LC: LCNone, CP: CPNone, AP: APNone, RH: RHNone, ES: ESNone}
+	if _, err := Score(msiSafety); err == nil {
 		t.Error("expected MSI:S vector with 0.0 to be rejected")
+	}
+	if err := msiSafety.Validate(); err == nil {
+		t.Error("expected Vector.Validate to reject MSI:S vector with 0.0")
 	}
 
 	// IEEE-754 representation noise (0.1 + 0.2) normalizes cleanly to 0.3.

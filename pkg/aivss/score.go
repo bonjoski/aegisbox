@@ -296,6 +296,17 @@ func effectiveImpactAllNone(metrics map[string]string) bool {
 	return true
 }
 
+func validateEffectiveImpactScore(metrics map[string]string, cvssScore float64) error {
+	allNone := effectiveImpactAllNone(metrics)
+	if allNone && cvssScore != 0.0 {
+		return fmt.Errorf("aivss: cvss score %g inconsistent with all-None effective impact (must be 0.0)", cvssScore)
+	}
+	if !allNone && cvssScore == 0.0 {
+		return errors.New("aivss: cvss score 0.0 inconsistent with non-None effective impact (CVSSScore unset?)")
+	}
+	return nil
+}
+
 // Score deterministically evaluates an OWASP AIVSS v1.0 Vector, enforcing
 // strict ASCII formatting, tenth-step CVSS score bounds, effective-impact
 // consistency with 0.0, the ordered Effect Class ladder, Table U, Table AIVSS,
@@ -309,12 +320,8 @@ func Score(v Vector) (ScoreResult, error) {
 	if err != nil {
 		return ScoreResult{}, err
 	}
-	allNone := effectiveImpactAllNone(metrics)
-	if allNone && cvssScore != 0.0 {
-		return ScoreResult{}, fmt.Errorf("aivss: cvss score %g inconsistent with all-None effective impact (must be 0.0)", cvssScore)
-	}
-	if !allNone && cvssScore == 0.0 {
-		return ScoreResult{}, errors.New("aivss: cvss score 0.0 inconsistent with non-None effective impact (CVSSScore unset?)")
+	if err := validateEffectiveImpactScore(metrics, cvssScore); err != nil {
+		return ScoreResult{}, err
 	}
 	if err := validateAgenticMetrics(v.LC, v.CP, v.AP, v.RH, v.ES); err != nil {
 		return ScoreResult{}, err

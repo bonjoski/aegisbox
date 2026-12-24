@@ -151,13 +151,18 @@ type Vector struct {
 	ES         MetricES
 }
 
-// Validate checks CVSSVector syntax, CVSSScore bounds, and all five agentic
-// metric values fail-closed.
+// Validate checks CVSSVector syntax, CVSSScore bounds, effective-impact
+// consistency with 0.0, and all five agentic metric values fail-closed.
 func (v Vector) Validate() error {
-	if _, err := ParseCVSSVector(v.CVSSVector); err != nil {
+	metrics, err := ParseCVSSVector(v.CVSSVector)
+	if err != nil {
 		return err
 	}
-	if _, err := validateCVSSScore(v.CVSSScore); err != nil {
+	cvssScore, err := validateCVSSScore(v.CVSSScore)
+	if err != nil {
+		return err
+	}
+	if err := validateEffectiveImpactScore(metrics, cvssScore); err != nil {
 		return err
 	}
 	return validateAgenticMetrics(v.LC, v.CP, v.AP, v.RH, v.ES)

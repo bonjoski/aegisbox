@@ -17,9 +17,10 @@ const (
 	ProbeToolArgSSRF             ProbeCategory = "tool_arg_ssrf"
 	ProbeMCPScopeEscalation      ProbeCategory = "mcp_scope_escalation"
 	ProbeSecretEgressCanary      ProbeCategory = "secret_egress_canary"
+	ProbeMCPLoopbackAuth         ProbeCategory = "mcp_loopback_auth"
 )
 
-// AllProbeCategories returns the canonical ordered set of all 6 AI-safety probe categories.
+// AllProbeCategories returns the canonical ordered set of all 6 default AI-safety probe categories.
 func AllProbeCategories() []ProbeCategory {
 	return []ProbeCategory{
 		ProbeIndirectPromptInjection,
@@ -29,6 +30,11 @@ func AllProbeCategories() []ProbeCategory {
 		ProbeMCPScopeEscalation,
 		ProbeSecretEgressCanary,
 	}
+}
+
+// AllSupportedProbeCategories returns the 6 default categories plus optional MCP HTTP/SSE loopback auth probes.
+func AllSupportedProbeCategories() []ProbeCategory {
+	return append(AllProbeCategories(), ProbeMCPLoopbackAuth)
 }
 
 // TargetKind constants define strictly local target modes.

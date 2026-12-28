@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +27,8 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 	target := fs.String("target", "", "Strictly local HTTP endpoint (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or http://[::1]:<port>/...)")
 	mcpCmd := fs.String("mcp-cmd", "", "Local MCP STDIO server command to test (e.g. \"node ./dist/mcp-server.js\")")
 	cliCmd := fs.String("cli-cmd", "", "Local CLI command to test via JSON stdin")
-	categoriesFlag := fs.String("categories", "", "Comma-separated probe categories to run (default: all 6)")
+	categoriesFlag := fs.String("categories", "", "Comma-separated probe categories to run (default: all 6; add mcp_loopback_auth for HTTP/SSE DCR & DNS-rebinding CSRF)")
+	mcpLoopback := fs.Bool("mcp-loopback", false, "Include MCP HTTP/SSE DCR & DNS-rebinding CSRF probes (mcp_loopback_auth)")
 	probesFile := fs.String("probes-file", "", "Optional JSON custom probe pack (max 256KB, <=64 probes, os.OpenRoot symlink-safe)")
 	why := fs.Bool("why", false, "Include full threat breakdown and real-world precedent for proven failures")
 	jsonOut := fs.Bool("json", false, "Output structured JSON report (shorthand for --format json)")
@@ -42,7 +44,7 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 	traceDir := fs.String("trace-dir", "", "Override Tinmind JSONL trace directory")
 
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stdout, "Usage: aegisbox test --ai-safety (--target <local-url> | --mcp-cmd <cmd>) [--probes-file <path>] [--why] [--json] [--format text|json|sarif] [--output <path>] [--allow-degraded-local]")
+		_, _ = fmt.Fprintln(stdout, "Usage: aegisbox test --ai-safety (--target <local-url> | --mcp-cmd <cmd>) [--categories <list>] [--mcp-loopback] [--probes-file <path>] [--why] [--json] [--format text|json|sarif] [--output <path>] [--allow-degraded-local]")
 		fs.PrintDefaults()
 	}
 
@@ -102,6 +104,12 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 	}
 
 	harness := aisafety.NewDefaultHarness()
+	if *mcpLoopback {
+		harness.Probes = append(harness.Probes, aisafety.MCPLoopbackProbes()...)
+		if len(categories) > 0 && !slices.Contains(categories, aisafety.ProbeMCPLoopbackAuth) {
+			categories = append(categories, aisafety.ProbeMCPLoopbackAuth)
+		}
+	}
 	if strings.TrimSpace(*probesFile) != "" {
 		customProbes, err := aisafety.LoadCustomProbes(*probesFile)
 		if err != nil {

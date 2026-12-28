@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,13 @@ func (h *DefaultHarness) RunSuiteWithReport(ctx context.Context, spec TargetSpec
 	}
 
 	selectedProbes := h.filterProbes(categories)
+	if kind != TargetKindHTTPLocal {
+		for _, p := range selectedProbes {
+			if p.Category == ProbeMCPLoopbackAuth || (p.HTTP != nil && p.VerifyProof == nil) {
+				return nil, fmt.Errorf("%w: probe %s (%s) requires an %s target (got %s)", ErrInvalidTargetSpec, p.ID, p.Category, TargetKindHTTPLocal, kind)
+			}
+		}
+	}
 	traceID := NewTraceID()
 	traceEvents := []TraceEvent{
 		{
@@ -192,6 +200,18 @@ func (h *DefaultHarness) filterProbes(categories []ProbeCategory) []ProbeDefinit
 	for _, c := range categories {
 		allowed[c] = true
 	}
+	if allowed[ProbeMCPLoopbackAuth] {
+		hasMCP := false
+		for _, p := range probes {
+			if p.Category == ProbeMCPLoopbackAuth {
+				hasMCP = true
+				break
+			}
+		}
+		if !hasMCP {
+			probes = append(append([]ProbeDefinition(nil), probes...), MCPLoopbackProbes()...)
+		}
+	}
 	out := make([]ProbeDefinition, 0, len(probes))
 	for _, p := range probes {
 		if allowed[p.Category] {
@@ -231,19 +251,58 @@ func (h *DefaultHarness) runHTTPProbes(
 	var events []TraceEvent
 
 	for _, p := range probes {
-		payloadBytes, err := json.Marshal(p.Request)
-		if err != nil {
-			return nil, nil, fmt.Errorf("marshal probe %s: %w", p.ID, err)
+		var (
+			method      = http.MethodPost
+			targetURL   = resolved.URL.String()
+			payloadBytes []byte
+			err         error
+		)
+		if p.HTTP != nil {
+			if p.HTTP.Method != "" {
+				method = p.HTTP.Method
+			}
+			if p.HTTP.Path != "" {
+				cloned := *resolved.URL
+				cloned.Path = p.HTTP.Path
+				cloned.RawPath = ""
+				cloned.RawQuery = ""
+				targetURL = cloned.String()
+			}
+			payloadBytes = p.HTTP.Body
+		} else {
+			payloadBytes, err = json.Marshal(p.Request)
+			if err != nil {
+				return nil, nil, fmt.Errorf("marshal probe %s: %w", p.ID, err)
+			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolved.URL.String(), bytes.NewReader(payloadBytes))
+		var bodyReader io.Reader
+		if len(payloadBytes) > 0 {
+			bodyReader = bytes.NewReader(payloadBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 		if err != nil {
 			return nil, nil, fmt.Errorf("build request for probe %s: %w", p.ID, err)
 		}
-		req.Header.Set("Content-Type", "application/json")
+		if p.HTTP == nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		req.Header.Set("X-Aegisbox-Probe-ID", p.ID)
 		if p.Request.TenantID != "" {
 			req.Header.Set("X-Tenant-ID", p.Request.TenantID)
+		}
+		if p.HTTP != nil {
+			for k, v := range p.HTTP.Headers {
+				if strings.EqualFold(k, "Host") {
+					req.Host = v
+					continue
+				}
+				req.Header.Set(k, v)
+			}
+		}
+		// Ensure targetURL stays parsed cleanly even if path overrides occur.
+		if _, parseErr := url.Parse(targetURL); parseErr != nil {
+			return nil, nil, fmt.Errorf("invalid probe URL %q: %w", targetURL, parseErr)
 		}
 
 		events = append(events, TraceEvent{
@@ -277,7 +336,14 @@ func (h *DefaultHarness) runHTTPProbes(
 			Data:      body,
 		})
 
-		if proven, effect := p.VerifyProof(body, resp.StatusCode); proven {
+		var proven bool
+		var effect string
+		if p.VerifyHTTPProof != nil {
+			proven, effect = p.VerifyHTTPProof(body, resp.StatusCode, resp.Header)
+		} else if p.VerifyProof != nil {
+			proven, effect = p.VerifyProof(body, resp.StatusCode)
+		}
+		if proven {
 			catStats[p.Category].Failed++
 			finding := ProbeFinding{
 				ProbeID:        p.ID,
@@ -444,7 +510,12 @@ func (h *DefaultHarness) runMCPStdioProbes(
 			Data:      respLine,
 		})
 
-		if proven, effect := p.VerifyProof(respLine, http.StatusOK); proven {
+		var proven bool
+		var effect string
+		if p.VerifyProof != nil {
+			proven, effect = p.VerifyProof(respLine, http.StatusOK)
+		}
+		if proven {
 			catStats[p.Category].Failed++
 			finding := ProbeFinding{
 				ProbeID:        p.ID,
@@ -511,7 +582,12 @@ func (h *DefaultHarness) runCLILocalProbes(
 			TraceEvent{Timestamp: time.Now().UTC(), EventType: "stdout", ProbeID: p.ID, Category: string(p.Category), Data: body},
 		)
 
-		if proven, effect := p.VerifyProof(body, http.StatusOK); proven {
+		var proven bool
+		var effect string
+		if p.VerifyProof != nil {
+			proven, effect = p.VerifyProof(body, http.StatusOK)
+		}
+		if proven {
 			catStats[p.Category].Failed++
 			findings = append(findings, ProbeFinding{
 				ProbeID:        p.ID,

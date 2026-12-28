@@ -86,6 +86,15 @@ var probeCategoryAIVSSProfiles = map[ProbeCategory]categoryAIVSSProfile{
 		rh:         aivss.RHNone,
 		es:         aivss.ESUnknown,
 	},
+	ProbeMCPLoopbackAuth: {
+		cvssVector: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:N/SC:H/SI:L/SA:N/E:P",
+		cvssScore:  9.2,
+		lc:         aivss.LCDirect,
+		cp:         aivss.CPUnknown,
+		ap:         aivss.APLateral,
+		rh:         aivss.RHNone,
+		es:         aivss.ESUnknown,
+	},
 }
 
 var defaultProbeAIVSSProfile = categoryAIVSSProfile{

@@ -4,83 +4,192 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/bonjoski/aegisbox/pkg/epvp"
 	"github.com/bonjoski/aegisbox/pkg/ux"
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(1)
+	os.Exit(runCLIWithIO(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func runCLIWithIO(allArgs []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(allArgs) < 1 {
+		printUsageTo(stdout)
+		return 1
+	}
+
+	activePolicy, policyActive, preCode := startupPolicyPreflight(allArgs, stderr)
+	if preCode != 0 {
+		return preCode
 	}
 
 	ctx := context.Background()
-	subcommand := os.Args[1]
+	subcommand := allArgs[0]
+	rest := allArgs[1:]
 
 	switch subcommand {
 	case "doctor":
-		os.Exit(runDoctor(ctx, os.Args[2:]))
+		return runDoctor(ctx, rest)
 	case "vet":
-		handleSubcommandErr(runVet(ctx, os.Args[2:]))
+		return errToExitCode(runVet(ctx, rest), stderr)
 	case "exec", "run":
-		handleSubcommandErr(runExec(ctx, os.Args[2:]))
+		return errToExitCode(runExecWithPolicyIO(ctx, rest, activePolicy, policyActive, stdout, stderr), stderr)
 	case "status":
-		handleSubcommandErr(runDaemon(ctx, append([]string{"status"}, os.Args[2:]...)))
+		return errToExitCode(runDaemon(ctx, append([]string{"status"}, rest...)), stderr)
 	case "range":
-		handleSubcommandErr(runRange(ctx, os.Args[2:]))
+		return errToExitCode(runRange(ctx, rest), stderr)
 	case "test":
-		handleSubcommandErr(runTest(ctx, os.Args[2:]))
+		return errToExitCode(runTest(ctx, rest), stderr)
 	case "learn":
-		handleSubcommandErr(runLearn(ctx, os.Args[2:]))
+		return errToExitCode(runLearn(ctx, rest), stderr)
 	case "explain":
-		if err := runExplain(os.Args[2:]); err != nil {
-			os.Exit(1)
+		if err := runExplain(rest); err != nil {
+			return 1
 		}
+		return 0
 	case "diff":
-		handleSubcommandErr(runDiff(ctx, os.Args[2:]))
+		return errToExitCode(runDiff(ctx, rest), stderr)
 	case "apply":
-		handleSubcommandErr(runDiff(ctx, append([]string{"--apply"}, os.Args[2:]...)))
+		return errToExitCode(runDiff(ctx, append([]string{"--apply"}, rest...)), stderr)
 	case "gc":
-		handleSubcommandErr(runGC(ctx, os.Args[2:]))
+		return errToExitCode(runGC(ctx, rest), stderr)
 	case "benchmark":
-		handleSubcommandErr(runBenchmark(ctx, os.Args[2:]))
+		return errToExitCode(runBenchmark(ctx, rest), stderr)
 	case "matrix":
-		handleSubcommandErr(runMatrix(ctx, os.Args[2:]))
+		return errToExitCode(runMatrix(ctx, rest), stderr)
 	case "monitor":
-		handleSubcommandErr(runMonitor(ctx, os.Args[2:]))
+		return errToExitCode(runMonitor(ctx, rest), stderr)
 	case "daemon":
-		handleSubcommandErr(runDaemon(ctx, os.Args[2:]))
+		return errToExitCode(runDaemon(ctx, rest), stderr)
 	case "vm":
-		handleSubcommandErr(runVM(ctx, os.Args[2:]))
+		return errToExitCode(runVM(ctx, rest), stderr)
 	case "approve":
-		handleSubcommandErr(runApprove(ctx, os.Args[2:]))
+		return errToExitCode(runApprove(ctx, rest), stderr)
 	case "cockpit":
-		handleSubcommandErr(runCockpit(ctx, os.Args[2:]))
+		return errToExitCode(runCockpit(ctx, rest), stderr)
 	case "profile":
-		handleSubcommandErr(runProfile(ctx, os.Args[2:]))
+		return errToExitCode(runProfile(ctx, rest), stderr)
 	case "policy":
-		os.Exit(runPolicy(os.Args[2:]))
+		return runPolicyIO(rest, stdin, stdout, stderr)
 	case "replay":
-		os.Exit(runReplay(ctx, os.Args[2:]))
+		return runReplay(ctx, rest)
 	case "mcp":
-		handleSubcommandErr(runMCP(ctx, os.Args[2:]))
+		return errToExitCode(runMCP(ctx, rest), stderr)
 	case "verify":
-		handleSubcommandErr(runVerify(ctx, os.Args[2:]))
+		return errToExitCode(runVerify(ctx, rest), stderr)
 	case "aivss":
-		handleSubcommandErr(runAIVSS(ctx, os.Args[2:]))
+		return errToExitCode(runAIVSS(ctx, rest), stderr)
 	case "completion":
-		handleSubcommandErr(runCompletion(ctx, os.Args[2:]))
+		return errToExitCode(runCompletion(ctx, rest), stderr)
 	case "version", "--version", "-v":
-		os.Exit(runVersion(os.Args[2:], os.Stdout, os.Stderr))
+		return runVersion(rest, stdout, stderr)
 	case "help", "--help", "-h":
-		printUsage()
+		printUsageTo(stdout)
+		return 0
 	default:
-		os.Exit(handleUnknownRootToken(subcommand, os.Args[2:], os.Stderr))
+		return handleUnknownRootToken(subcommand, rest, stderr)
 	}
+}
+
+func errToExitCode(err error, stderr io.Writer) int {
+	if err == nil {
+		return 0
+	}
+	var ce *cliExitError
+	if errors.As(err, &ce) {
+		if !ce.rendered && ce.msg != "" {
+			fmt.Fprintf(stderr, "Error: %s\n", ce.msg)
+		}
+		return ce.code
+	}
+	fmt.Fprintf(stderr, "Error: %v\n", err)
+	return 1
+}
+
+func isPolicyExemptCommand(allArgs []string) bool {
+	if len(allArgs) == 0 {
+		return true
+	}
+	cmd := allArgs[0]
+	var sub string
+	if len(allArgs) > 1 {
+		sub = allArgs[1]
+	}
+	switch cmd {
+	case "help", "-h", "--help", "version", "--version", "-v", "doctor":
+		return true
+	case "policy":
+		return sub == "manifest" || sub == "validate" || sub == "help" || sub == "-h" || sub == "--help"
+	}
+	if len(allArgs) == 2 && (sub == "-h" || sub == "--help") {
+		return true
+	}
+	if len(allArgs) == 3 && !strings.HasPrefix(sub, "-") && (allArgs[2] == "-h" || allArgs[2] == "--help") {
+		switch cmd {
+		case "daemon":
+			return sub == "status" || sub == "health" || sub == "logs" || sub == "stop"
+		case "vm", "profile", "range", "approve":
+			return true
+		}
+	}
+	return false
+}
+
+func wantsStartupJSON(allArgs []string, stderr io.Writer) bool {
+	if wantsJSONOutput(allArgs, os.Getenv) {
+		return true
+	}
+	for _, a := range allArgs {
+		if a == "--" {
+			break
+		}
+		if a == "--json=false" || a == "-json=false" {
+			return false
+		}
+	}
+	if f, ok := stderr.(*os.File); ok {
+		if fi, err := f.Stat(); err == nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func renderInvalidPolicyError(allArgs []string, stderr io.Writer, pErr error) int {
+	field := "$"
+	var pe *epvp.PolicyError
+	if errors.As(pErr, &pe) && pe.Field != "" {
+		field = pe.Field
+	}
+	ffe := &ux.FixForwardError{
+		Tool:           "aegisbox",
+		Code:           "AEGISBOX_POLICY_INVALID",
+		EnvVar:         epvp.PolicyEnvVar,
+		Field:          field,
+		Summary:        ux.SanitizeSingleLine(pErr.Error()),
+		RemediationCmd: "aegisbox policy validate --stdin",
+		WhyOneLiner:    "BONJOSKI_POLICY_AEGISBOX failed fail-closed PPMS v1 schema validation at startup.",
+		ExitCode:       10,
+	}
+	_ = ffe.Render(stderr, wantsStartupJSON(allArgs, stderr), wantsWhyOutput(allArgs))
+	return 10
+}
+
+func startupPolicyPreflight(allArgs []string, stderr io.Writer) (epvp.Policy, bool, int) {
+	if isPolicyExemptCommand(allArgs) {
+		return epvp.DefaultPolicy(), false, 0
+	}
+	pol, active, pErr := epvp.LoadFromEnv()
+	if pErr != nil {
+		return epvp.Policy{}, false, renderInvalidPolicyError(allArgs, stderr, pErr)
+	}
+	return pol, active, 0
 }
 
 func handleUnknownRootToken(token string, rest []string, stderr io.Writer) int {
@@ -110,7 +219,11 @@ func handleUnknownRootToken(token string, rest []string, stderr io.Writer) int {
 }
 
 func printUsage() {
-	fmt.Println(`Aegisbox: Unbreakable AI Execution Sandbox & Adversarial Range Engine
+	printUsageTo(os.Stdout)
+}
+
+func printUsageTo(w io.Writer) {
+	fmt.Fprintln(w, `Aegisbox: Unbreakable AI Execution Sandbox & Adversarial Range Engine
 
 Usage:
   aegisbox <command> [arguments]

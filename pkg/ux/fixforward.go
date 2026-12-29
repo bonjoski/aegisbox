@@ -13,6 +13,8 @@ import (
 type FixForwardError struct {
 	Tool           string   `json:"tool"`
 	Code           string   `json:"code"`            // Stable machine code, e.g. "AEGISBOX_EXPLAIN_MICROVM"
+	EnvVar         string   `json:"env_var,omitempty"`
+	Field          string   `json:"field,omitempty"`
 	Summary        string   `json:"summary"`         // Calm 1-line explanation of what paused
 	RemediationCmd string   `json:"remediation_cmd"` // Immediate copy-pasteable fix
 	WhyOneLiner    string   `json:"why"`             // Single non-blocking educational sentence
@@ -38,6 +40,8 @@ func (e *FixForwardError) Render(w io.Writer, asJSON bool, showWhy bool) error {
 		sanitized := FixForwardError{
 			Tool:           sanitizeSingleLine(e.Tool),
 			Code:           sanitizeSingleLine(e.Code),
+			EnvVar:         sanitizeSingleLine(e.EnvVar),
+			Field:          sanitizeSingleLine(e.Field),
 			Summary:        sanitizeSingleLine(e.Summary),
 			RemediationCmd: sanitizeSingleLine(e.RemediationCmd),
 			WhyOneLiner:    sanitizeSingleLine(e.WhyOneLiner),

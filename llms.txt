@@ -18,6 +18,7 @@
 - `daemon <status|health [--wait]|logs|start|stop>` / `status`: Manage headless `aegisboxd` orchestration daemon.
 - `vm <list|stop <vm-id>> [--json] [-q]` / `profile <get|set <name>> [--json] [-q]`: Inspect/control active microVMs and containment profiles.
 - `verify --sarif <file>`, `aivss score [--vector <dual|->] [--cvss-score <0..10>] [--receipt-dir <dir>] [--format text|json|sarif] [--strict]`, `range`, `test`, `replay`, `learn`, `explain`, `benchmark`, `matrix`, `policy`, `mcp`, `completion`, `version [--json] [-q]`.
+- Startup EPVP enforcement: `BONJOSKI_POLICY_AEGISBOX` (`<=64 KiB` JSON) is validated fail-closed at startup (exit `10` redacted error; `--help`/`version`/`doctor`/`policy manifest`/`policy validate` exempt) and enforces `max_memory_mb`, `max_vcpus`, `timeout_seconds`, `ephemeral_cow`, and `network_isolation` on `exec` (exit `12` on denial).
 - Interactive `[interactive]` UIs: `monitor [--non-interactive]`, `cockpit [--non-interactive]` (fail closed `exit 2` under `--non-interactive`).
 
 ## Key Sockets & Paths

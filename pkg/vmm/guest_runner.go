@@ -133,6 +133,9 @@ func (r *GuestRunner) SpawnGuest(ctx context.Context, cfg VMConfig) (*GuestVMHan
 	case err := <-errChan:
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("guest daemon startup failed: %w", err)
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		return nil, fmt.Errorf("guest daemon startup canceled: %w", ctx.Err())
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
 		return nil, fmt.Errorf("timed out waiting for guest daemon to bind")
@@ -141,11 +144,16 @@ func (r *GuestRunner) SpawnGuest(ctx context.Context, cfg VMConfig) (*GuestVMHan
 	var sigAddr string
 	select {
 	case sigAddr = <-sigAddrChan:
+	case <-ctx.Done():
 	case <-time.After(500 * time.Millisecond):
 		// Optional if guest runs without signal bridge
 	}
 
-	client := NewVSockClient(boundAddr, 30*time.Second)
+	vsockTimeout := 30 * time.Second
+	if cfg.Timeout > 0 {
+		vsockTimeout = cfg.Timeout
+	}
+	client := NewVSockClient(boundAddr, vsockTimeout)
 
 	return &GuestVMHandle{
 		id:      cfg.ID,

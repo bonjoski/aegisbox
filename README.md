@@ -821,3 +821,5 @@ aegisbox policy manifest
 # Validate an EPVP v1 policy envelope via stdin (exits 0 if valid, 1 if invalid)
 echo '{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"airgapped","max_memory_mb":2048,"max_vcpus":2}}' | aegisbox policy validate --stdin
 ```
+
+When `BONJOSKI_POLICY_AEGISBOX` is set in the environment, `aegisbox` validates it fail-closed at startup (`<=64 KiB`, strict PPMS v1 schema, unknown-field and trailing-token rejection, redacted `UB-CLI-v2` errors on exit `10`) and enforces `max_memory_mb`, `max_vcpus`, `timeout_seconds`, `ephemeral_cow`, and `network_isolation` (`airgapped`/`pinned`/`bridge`) on `exec` (exiting `12` on policy blocks; `--help`, `version`, `doctor`, `policy manifest`, and `policy validate` remain exempt).

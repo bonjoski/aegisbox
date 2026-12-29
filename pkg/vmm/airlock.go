@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // AirlockOpts defines parameters passed to the Airlock execution tier.
@@ -19,6 +20,7 @@ type AirlockOpts struct {
 	Profile        string
 	AllowedDomains []string
 	Interactive    bool
+	Timeout        time.Duration
 	Stdin          io.Reader
 	Stdout         io.Writer
 	Stderr         io.Writer
@@ -78,7 +80,14 @@ func ExecuteAirlock(ctx context.Context, opts AirlockOpts, cmdArgs []string) (in
 
 	args = append(args, cmdArgs...)
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	execCtx := ctx
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		execCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
+	}
+
+	cmd := exec.CommandContext(execCtx, bin, args...)
 	if opts.WorkingDir != "" {
 		cmd.Dir = opts.WorkingDir
 	} else if opts.WorkspaceRoot != "" {

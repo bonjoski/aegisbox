@@ -54,7 +54,11 @@ func (c *VSockClient) Execute(ctx context.Context, req ExecutionRequest) (*Execu
 	}
 	defer conn.Close()
 
-	if err := conn.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+	deadline := time.Now().Add(c.timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("failed to set connection deadline: %w", err)
 	}
 

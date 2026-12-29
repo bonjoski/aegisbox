@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/argus"
+	"github.com/bonjoski/aegisbox/pkg/epvp"
 	"github.com/bonjoski/aegisbox/pkg/netgate"
 	"github.com/bonjoski/aegisbox/pkg/policy"
 	"github.com/bonjoski/aegisbox/pkg/proxy"
@@ -63,6 +68,15 @@ func shellQuoteArgv(argv []string) string {
 }
 
 func runExec(ctx context.Context, args []string) error {
+	activePolicy, policyActive, err := epvp.LoadFromEnv()
+	if err != nil {
+		code := renderInvalidPolicyError(args, os.Stderr, err)
+		return exitWithCode(code, "", true)
+	}
+	return runExecWithPolicyIO(ctx, args, activePolicy, policyActive, os.Stdout, os.Stderr)
+}
+
+func runExecWithPolicyIO(ctx context.Context, args []string, activePolicy epvp.Policy, policyActive bool, stdoutWriter, stderrWriter io.Writer) error {
 	execFlags := flag.NewFlagSet("exec", flag.ContinueOnError)
 	apply := execFlags.Bool("apply", false, "Apply workspace changes back to host workspace on success")
 	skipVet := execFlags.Bool("skip-vet", false, "Skip pre-flight Argus AST inspection")
@@ -77,6 +91,11 @@ func runExec(ctx context.Context, args []string) error {
 	proxyCreds := execFlags.Bool("proxy-credentials", true, "Shield live LLM API keys via an ephemeral loopback credential proxy")
 	interactive := execFlags.Bool("interactive", false, "Run in interactive terminal mode (attaches host stdin/stdout/stderr for agents like Claude Code)")
 	execFlags.BoolVar(interactive, "i", false, "Short alias for -interactive")
+	memMBFlag := execFlags.Int("mem", 0, "MicroVM memory allocation in MiB (capped by policy max_memory_mb)")
+	cpusFlag := execFlags.Int("cpus", 0, "MicroVM vCPU count (capped by policy max_vcpus)")
+	timeoutSecFlag := execFlags.Int("timeout", 0, "Execution timeout in seconds (capped by policy timeout_seconds)")
+	dryRun := execFlags.Bool("dry-run", false, "Preview resolved execution & EPVP policy constraints without spawning a VM")
+	asJSON := execFlags.Bool("json", false, "Emit structured JSON output")
 
 	var injectFlags stringSliceFlag
 	execFlags.Var(&injectFlags, "inject", "Inject host file into shadow workspace: --inject <target>=<source> or --inject <source> (can be repeated or comma-separated)")
@@ -91,7 +110,7 @@ func runExec(ctx context.Context, args []string) error {
 	execFlags.Var(&proxyHeaderFlags, "proxy-header", "Set custom upstream authentication header: --proxy-header <ENV_KEY>=<HEADER>[:bearer|raw] (e.g. CORP_KEY=X-Custom-Bearer:bearer)")
 
 	const usage = "Usage: aegisbox exec [flags] [--] \"<command>\"\n\nExecute a command inside an ephemeral shadowed CoW workspace isolated by MicroVM (or --engine airlock)."
-	if code, ok := parsePOSIXFlags(execFlags, args, os.Stdout, os.Stderr, usage, "AEGISBOX_EXEC_FLAGS", "aegisbox exec --help"); !ok {
+	if code, ok := parsePOSIXFlags(execFlags, args, stdoutWriter, stderrWriter, usage, "AEGISBOX_EXEC_FLAGS", "aegisbox exec --help"); !ok {
 		if code != 0 {
 			return exitWithCode(code, "", true)
 		}
@@ -139,7 +158,7 @@ func runExec(ctx context.Context, args []string) error {
 			WhyOneLiner:    "Supply a quoted command or positional argv after '--'.",
 			ExitCode:       2,
 		}
-		_ = ffe.Render(os.Stderr, wantsJSONOutput(args, os.Getenv), false)
+		_ = ffe.Render(stderrWriter, *asJSON || wantsJSONOutput(args, os.Getenv), false)
 		return exitWithCode(2, "", true)
 	}
 
@@ -308,6 +327,138 @@ func runExec(ctx context.Context, args []string) error {
 		}
 	}
 
+	llmSecrets := make(map[string]string)
+	var proxyTargetHosts []string
+	seenTargetHosts := make(map[string]struct{})
+	addTargetHost := func(h string) {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if _, ok := seenTargetHosts[h]; !ok {
+			seenTargetHosts[h] = struct{}{}
+			proxyTargetHosts = append(proxyTargetHosts, h)
+		}
+	}
+	for k, v := range forwardedEnv {
+		shouldProxy := *proxyCreds && (proxy.IsLLMCredential(k) || explicitProxyEnvs[k] || customRoutes[k] != "")
+		if !shouldProxy {
+			continue
+		}
+		llmSecrets[k] = v
+		if routeURL := customRoutes[k]; routeURL != "" {
+			if u, parseErr := url.Parse(routeURL); parseErr == nil && u.Hostname() != "" {
+				if port := u.Port(); port != "" && port != "443" {
+					addTargetHost(u.Host)
+				} else {
+					addTargetHost(u.Hostname())
+				}
+			} else {
+				addTargetHost("")
+			}
+		} else if spec := proxy.FindProviderByEnvKey(k); spec != nil && spec.DefaultHost != "" {
+			addTargetHost(spec.DefaultHost)
+		} else {
+			addTargetHost("")
+		}
+	}
+	for _, routeURL := range customRoutes {
+		if u, parseErr := url.Parse(routeURL); parseErr == nil && u.Hostname() != "" {
+			if port := u.Port(); port != "" && port != "443" {
+				addTargetHost(u.Host)
+			} else {
+				addTargetHost(u.Hostname())
+			}
+		} else {
+			addTargetHost("")
+		}
+	}
+
+	if *memMBFlag < 0 || *cpusFlag < 0 || *timeoutSecFlag < 0 {
+		return fmt.Errorf("resource limit flags (--mem, --cpus, --timeout) must be non-negative")
+	}
+	effMemMB := *memMBFlag
+	if effMemMB <= 0 {
+		effMemMB = activePolicy.MaxMemoryMB
+	}
+	effVCPUs := *cpusFlag
+	if effVCPUs <= 0 {
+		effVCPUs = activePolicy.MaxVCPUs
+	}
+	effTimeoutSec := *timeoutSecFlag
+	if effTimeoutSec <= 0 {
+		effTimeoutSec = activePolicy.TimeoutSeconds
+	}
+	if policyActive {
+		if pErr := activePolicy.CheckExec(epvp.ExecCheckRequest{
+			MemoryMB:              *memMBFlag,
+			VCPUs:                 *cpusFlag,
+			TimeoutSeconds:        *timeoutSecFlag,
+			Engine:                *engineFlag,
+			AllowDegradedLocal:    *allowDegradedLocal,
+			ForceUnvetted:         *forceUnvetted,
+			Profile:               *profileFlag,
+			Airgap:                *airgap,
+			ProfileAllowedDomains: profileAllowedDomains,
+			HasCustomRoutes:       len(customRoutes) > 0,
+			ProxyTargetHosts:      proxyTargetHosts,
+		}); pErr != nil {
+			field := "$"
+			var pe *epvp.PolicyError
+			if errors.As(pErr, &pe) && pe.Field != "" {
+				field = pe.Field
+			}
+			ffe := &ux.FixForwardError{
+				Tool:           "aegisbox",
+				Code:           "AEGISBOX_POLICY_BLOCK",
+				EnvVar:         epvp.PolicyEnvVar,
+				Field:          field,
+				Summary:        ux.SanitizeSingleLine(pErr.Error()),
+				RemediationCmd: "aegisbox exec --dry-run --json -- echo ok",
+				WhyOneLiner:    "BONJOSKI_POLICY_AEGISBOX enforces fail-closed resource, isolation, and network boundaries.",
+				ExitCode:       12,
+			}
+			_ = ffe.Render(stderrWriter, *asJSON || wantsStartupJSON(args, stderrWriter), wantsWhyOutput(args))
+			return exitWithCode(12, "", true)
+		}
+		if activePolicy.NetworkIsolation == "airgapped" {
+			*airgap = true
+			profileAllowedDomains = nil
+		} else if activePolicy.NetworkIsolation == "pinned" && !*airgap && len(profileAllowedDomains) == 0 {
+			if len(activePolicy.PinnedDNSDomains) > 0 {
+				profileAllowedDomains = append([]string(nil), activePolicy.PinnedDNSDomains...)
+			} else {
+				*airgap = true
+			}
+		}
+	}
+
+	if *dryRun {
+		dryNetIsolation := "default"
+		if policyActive {
+			dryNetIsolation = activePolicy.NetworkIsolation
+		}
+		rep := map[string]any{
+			"dry_run":           true,
+			"policy_active":     policyActive,
+			"engine":            *engineFlag,
+			"airgap":            *airgap,
+			"network_isolation": dryNetIsolation,
+			"pinned_domains":    profileAllowedDomains,
+			"ephemeral_cow":     activePolicy.EphemeralCOW,
+			"memory_mb":         effMemMB,
+			"vcpus":             effVCPUs,
+			"timeout_seconds":   effTimeoutSec,
+			"command":           cmdArgs,
+		}
+		if *asJSON || wantsJSONOutput(args, os.Getenv) {
+			enc := json.NewEncoder(stdoutWriter)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(rep)
+		} else {
+			fmt.Fprintf(stdoutWriter, "aegisbox [dry-run]: engine=%s network=%s airgap=%t mem=%dMiB vcpus=%d timeout=%ds cow=%t\n",
+				*engineFlag, dryNetIsolation, *airgap, effMemMB, effVCPUs, effTimeoutSec, activePolicy.EphemeralCOW)
+		}
+		return nil
+	}
+
 	if len(forwardedEnv) > 0 {
 		names := make([]string, 0, len(forwardedEnv))
 		for k := range forwardedEnv {
@@ -456,12 +607,8 @@ func runExec(ctx context.Context, args []string) error {
 		}
 	)
 
-	llmSecrets := make(map[string]string)
 	for k, v := range forwardedEnv {
-		shouldProxy := *proxyCreds && (proxy.IsLLMCredential(k) || explicitProxyEnvs[k] || customRoutes[k] != "")
-		if shouldProxy {
-			llmSecrets[k] = v
-		} else {
+		if _, proxied := llmSecrets[k]; !proxied {
 			effectiveSandboxEnv[k] = v
 		}
 	}
@@ -537,10 +684,20 @@ func runExec(ctx context.Context, args []string) error {
 		telemetry.Log("exec", fmt.Sprintf("Profile %s pinning active: restricted to %d domains", *profileFlag, len(profileAllowedDomains)), "netgate")
 	}
 
+	execCtx := ctx
+	if effTimeoutSec > 0 {
+		var cancelExec context.CancelFunc
+		execCtx, cancelExec = context.WithTimeout(ctx, time.Duration(effTimeoutSec)*time.Second)
+		defer cancelExec()
+	}
+
 	if *engineFlag == "microvm" && !useDegradedLocal {
 		runner := vmm.NewGuestRunner("")
-		guestHandle, err := runner.SpawnGuest(ctx, vmm.VMConfig{
+		guestHandle, err := runner.SpawnGuest(execCtx, vmm.VMConfig{
 			ID:             session.ID(),
+			VCPU:           effVCPUs,
+			MemoryMB:       effMemMB,
+			Timeout:        time.Duration(effTimeoutSec) * time.Second,
 			WorkspaceMount: session.ShadowDir(),
 			Airgap:         *airgap,
 		})
@@ -549,7 +706,7 @@ func runExec(ctx context.Context, args []string) error {
 		}
 		defer guestHandle.Kill(ctx)
 
-		if hb, err := guestHandle.EnableSignalBridge(ctx); err == nil {
+		if hb, err := guestHandle.EnableSignalBridge(execCtx); err == nil {
 			telemetry.Log("exec", "Bidirectional vsock signal bridge attached on port 0x5161", "audit")
 			go func() {
 				select {
@@ -557,7 +714,7 @@ func runExec(ctx context.Context, args []string) error {
 					if ok {
 						telemetry.Log("exec", fmt.Sprintf("⚠️ MicroVM guest OOM killer event triggered (score: %d)", oomScore), "security")
 					}
-				case <-ctx.Done():
+				case <-execCtx.Done():
 				}
 			}()
 		}
@@ -572,7 +729,7 @@ func runExec(ctx context.Context, args []string) error {
 			guestEnv[k] = v
 		}
 
-		res, err := guestHandle.ExecuteInGuest(ctx, auditCmdStr, guestEnv)
+		res, err := guestHandle.ExecuteInGuest(execCtx, auditCmdStr, guestEnv)
 		if err != nil {
 			return fmt.Errorf("microvm guest execution failed: %w", err)
 		}
@@ -589,12 +746,13 @@ func runExec(ctx context.Context, args []string) error {
 			}
 			airlockIn = os.Stdin
 		}
-		exitCode, execErr = vmm.ExecuteAirlock(ctx, vmm.AirlockOpts{
+		exitCode, execErr = vmm.ExecuteAirlock(execCtx, vmm.AirlockOpts{
 			WorkspaceRoot:  cwd,
 			WorkingDir:     session.ShadowDir(),
 			Airgap:         *airgap,
 			Profile:        *profileFlag,
 			AllowedDomains: profileAllowedDomains,
+			Timeout:        time.Duration(effTimeoutSec) * time.Second,
 			Interactive:    *interactive,
 			Stdin:          airlockIn,
 			Stdout:         os.Stdout,
@@ -603,8 +761,11 @@ func runExec(ctx context.Context, args []string) error {
 	} else {
 		// Explicitly authorized degraded local sandbox execution (--allow-degraded-local)
 		driver := vmm.NewLocalProcessDriver()
-		handle, err := driver.SpawnVM(ctx, vmm.VMConfig{
+		handle, err := driver.SpawnVM(execCtx, vmm.VMConfig{
 			ID:                 session.ID(),
+			VCPU:               effVCPUs,
+			MemoryMB:           effMemMB,
+			Timeout:            time.Duration(effTimeoutSec) * time.Second,
 			WorkspaceMount:     session.ShadowDir(),
 			Airgap:             *airgap,
 			AllowDegradedLocal: true,
@@ -629,7 +790,7 @@ func runExec(ctx context.Context, args []string) error {
 			if !ok {
 				return fmt.Errorf("unsupported sandbox driver interface for interactive execution")
 			}
-			exitCode, execErr = localH.ExecuteArgvInteractive(ctx, execArgv, localEnv)
+			exitCode, execErr = localH.ExecuteArgvInteractive(execCtx, execArgv, localEnv)
 		} else {
 			localH, ok := handle.(interface {
 				ExecuteArgvInSandbox(ctx context.Context, argv []string, env []string) (string, string, int, error)
@@ -637,7 +798,7 @@ func runExec(ctx context.Context, args []string) error {
 			if !ok {
 				return fmt.Errorf("unsupported sandbox driver interface")
 			}
-			stdout, stderr, exitCode, execErr = localH.ExecuteArgvInSandbox(ctx, execArgv, localEnv)
+			stdout, stderr, exitCode, execErr = localH.ExecuteArgvInSandbox(execCtx, execArgv, localEnv)
 		}
 	}
 

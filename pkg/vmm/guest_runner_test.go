@@ -2,6 +2,7 @@ package vmm
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,5 +112,36 @@ func TestGuestRunner_SignalBridgeIntegration(t *testing.T) {
 	}
 	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "signal bridge active") {
 		t.Errorf("unexpected execution result: %+v", res)
+	}
+}
+
+func TestVSockClient_RespectsShortContextDeadline(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-time.After(3 * time.Second)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	client := NewVSockClient(ln.Addr().String(), 30*time.Second)
+	if _, err := client.Execute(ctx, ExecutionRequest{Command: "echo hi"}); err == nil {
+		t.Fatalf("expected timeout error from stalled TCP listener")
+	}
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("expected VSockClient.Execute to abort near 100ms ctx deadline, took %v", elapsed)
 	}
 }

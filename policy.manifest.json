@@ -60,7 +60,7 @@
         "type": "array",
         "items": {
           "type": "string",
-          "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
+          "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.([a-zA-Z]{2,63}|xn--[a-zA-Z0-9][a-zA-Z0-9-]{0,57}[a-zA-Z0-9])$"
         },
         "default": ["github.com", "api.github.com", "registry.npmjs.org", "pypi.org"],
         "description": "Explicitly allowlisted DNS hostnames when network_isolation=pinned",

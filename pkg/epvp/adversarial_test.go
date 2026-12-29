@@ -66,6 +66,12 @@ func TestValidate_AdversarialVectors(t *testing.T) {
 		{"out of range mem", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"airgapped","max_memory_mb":64}}`, "OUT_OF_RANGE"},
 		{"float int confusion", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"airgapped","max_vcpus":2.5}}`, "INVALID_TYPE"},
 		{"control char domain", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["evil\n.com"]}}`, "INVALID_VALUE"},
+		{"ipv4 loopback domain", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["127.0.0.1"]}}`, "INVALID_VALUE"},
+		{"ipv4 imds domain", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["169.254.169.254"]}}`, "INVALID_VALUE"},
+		{"overlong hostname", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["` + strings.Repeat("a", 63) + `.` + strings.Repeat("b", 63) + `.` + strings.Repeat("c", 63) + `.` + strings.Repeat("d", 60) + `.com"]}}`, "INVALID_VALUE"},
+		{"malformed punycode tld hyphens", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["foo.xn----"]}}`, "INVALID_VALUE"},
+		{"malformed punycode tld trailing hyphen", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["foo.xn--a-"]}}`, "INVALID_VALUE"},
+		{"malformed punycode tld leading hyphen", `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["foo.xn---a"]}}`, "INVALID_VALUE"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,6 +89,12 @@ func TestValidate_AdversarialVectors(t *testing.T) {
 				t.Fatalf("expected code %q, got %+v", tc.wantCode, resp.Errors)
 			}
 		})
+	}
+
+	// Valid DNS and punycode hostnames must continue to pass.
+	validPinned := `{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"pinned","pinned_dns_domains":["api.github.com","sub.xn--bcher-kva.example","example.xn--p1ai"]}}`
+	if resp := ValidateReader(strings.NewReader(validPinned)); !resp.Valid {
+		t.Fatalf("expected valid DNS and punycode pinned_dns_domains to pass, got %+v", resp)
 	}
 }
 

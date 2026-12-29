@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -301,6 +302,7 @@ type CredentialProxy struct {
 	addr       string
 	client     *http.Client
 	mu         sync.RWMutex
+	started    bool
 	auditCount int
 }
 
@@ -460,9 +462,12 @@ func NewCredentialProxy(cfg Config) (*CredentialProxy, error) {
 	}
 
 	p.server = &http.Server{
-		Handler:      p,
-		ReadTimeout:  120 * time.Second,
-		WriteTimeout: 120 * time.Second,
+		Handler:           p,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       120 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	return p, nil
@@ -470,16 +475,28 @@ func NewCredentialProxy(cfg Config) (*CredentialProxy, error) {
 
 // Start launches the loopback proxy in the background.
 func (p *CredentialProxy) Start() {
+	p.mu.Lock()
+	p.started = true
+	p.mu.Unlock()
 	go func() {
 		_ = p.server.Serve(p.listener)
 	}()
 }
 
-// Close gracefully shuts down the credential proxy.
+// Close gracefully shuts down the credential proxy and closes the listener even if Start was never called.
 func (p *CredentialProxy) Close() error {
+	p.mu.RLock()
+	started := p.started
+	p.mu.RUnlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return p.server.Shutdown(ctx)
+	err := p.server.Shutdown(ctx)
+	if !started && p.listener != nil {
+		if cErr := p.listener.Close(); cErr != nil && !errors.Is(cErr, net.ErrClosed) && err == nil {
+			err = cErr
+		}
+	}
+	return err
 }
 
 // BaseURL returns the loopback HTTP base URL (e.g. "http://127.0.0.1:54321").
@@ -727,6 +744,10 @@ func (p *CredentialProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	const maxProxyRequestBodyBytes int64 = 32 << 20
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxProxyRequestBodyBytes)
+	}
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL.String(), r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

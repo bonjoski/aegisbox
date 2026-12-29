@@ -40,8 +40,8 @@ func main() {
 		log.Printf("[INFO] Initializing aegisbox-netd %s...", version.Version)
 	}
 
-	// 1. Initialize gRPC server
-	grpcServer := grpc.NewServer()
+	// 1. Initialize gRPC server with shared hardened limits
+	grpcServer := grpc.NewServer(ipc.DefaultGRPCServerOptions()...)
 	netdServer := NewNetdServer()
 	ipcv1.RegisterAegisboxNetdServiceServer(grpcServer, netdServer)
 

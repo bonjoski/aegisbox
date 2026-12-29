@@ -9,9 +9,37 @@ import (
 	ipcv1 "github.com/bonjoski/aegisbox/pkg/ipc/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+const (
+	// MaxGRPCMsgSize caps incoming and outgoing gRPC messages (4 MiB).
+	MaxGRPCMsgSize = 4 * 1024 * 1024
+	// DefaultGRPCConnectionTimeout bounds initial gRPC transport handshake duration.
+	DefaultGRPCConnectionTimeout = 10 * time.Second
+	// DefaultMaxConcurrentStreams caps concurrent HTTP/2 streams per gRPC connection.
+	DefaultMaxConcurrentStreams uint32 = 128
+)
+
+// DefaultGRPCServerOptions returns hardened message-size, handshake, stream, and keepalive options
+// shared by all aegisbox gRPC servers.
+func DefaultGRPCServerOptions() []grpc.ServerOption {
+	return []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(MaxGRPCMsgSize),
+		grpc.MaxSendMsgSize(MaxGRPCMsgSize),
+		grpc.ConnectionTimeout(DefaultGRPCConnectionTimeout),
+		grpc.MaxConcurrentStreams(DefaultMaxConcurrentStreams),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			MaxConnectionIdle:     5 * time.Minute,
+			MaxConnectionAge:      30 * time.Minute,
+			MaxConnectionAgeGrace: 10 * time.Second,
+			Time:                  2 * time.Minute,
+			Timeout:               20 * time.Second,
+		}),
+	}
+}
 
 // Server wraps the gRPC server and enforces token authentication across all methods.
 type Server struct {
@@ -76,10 +104,11 @@ func NewServer(tokens *TokenStore) *Server {
 		return handler(srv, ss)
 	}
 
-	s.grpcServer = grpc.NewServer(
+	opts := append(DefaultGRPCServerOptions(),
 		grpc.UnaryInterceptor(authUnaryInterceptor),
 		grpc.StreamInterceptor(authStreamInterceptor),
 	)
+	s.grpcServer = grpc.NewServer(opts...)
 
 	return s
 }

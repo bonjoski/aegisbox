@@ -197,6 +197,10 @@ func NewCanaryRoot() (*CanaryRoot, error) {
 	c.metaServer = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      5 * time.Second,
+		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	go func() {
 		_ = c.metaServer.Serve(metaLn)

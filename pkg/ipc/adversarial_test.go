@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bonjoski/kit/uds"
 )
 
 func TestAdversarial_ListenSecureIPC_RejectsSymlinkSocket(t *testing.T) {
@@ -186,4 +189,23 @@ func TestAdversarial_RemoveConfinedFile(t *testing.T) {
 		t.Fatalf("expected nil on windows named pipe, got: %v", err)
 	}
 	_ = context.Background()
+}
+
+func TestAdversarial_VerifyPeerCredentials_RejectsNonUnixAndNil(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping unix peercred test on windows")
+	}
+	if err := VerifyPeerCredentials(nil); err == nil {
+		t.Fatal("expected VerifyPeerCredentials(nil) to fail closed")
+	}
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close() }()
+	defer func() { _ = c2.Close() }()
+	err := VerifyPeerCredentials(c1)
+	if err == nil {
+		t.Fatal("expected VerifyPeerCredentials(net.Pipe) to reject non-UnixConn")
+	}
+	if !errors.Is(err, uds.ErrNotUnixConn) {
+		t.Fatalf("expected ErrNotUnixConn, got %v", err)
+	}
 }

@@ -234,6 +234,19 @@ func strconvQuote(s string) string {
 	return string(b)
 }
 
+func TestValidate_WarningsAndFailClosedDecode(t *testing.T) {
+	resp := ValidateReader(strings.NewReader(`{"protocol_version":"1.0","tool":"aegisbox","policy":{"network_isolation":"bridge","ephemeral_cow":false}}`))
+	if !resp.Valid {
+		t.Fatalf("expected valid bridge policy, got %+v", resp)
+	}
+	if len(resp.Warnings) != 2 {
+		t.Fatalf("expected 2 warnings (ephemeral_cow + bridge), got %+v", resp.Warnings)
+	}
+	if _, decErr := decodeValidatedPolicy([]byte(`{invalid`)); decErr == nil || decErr.Code != "MALFORMED_JSON" {
+		t.Fatalf("expected MALFORMED_JSON on secondary decode failure, got %+v", decErr)
+	}
+}
+
 func FuzzLoadFromEnvValue(f *testing.F) {
 	f.Add(`{"network_isolation":"airgapped","max_memory_mb":2048}`, true)
 	f.Add(`{"network_isolation":"airgapped","evil":"SECRET_SENTINEL"}`, true)

@@ -1,6 +1,6 @@
 // Package epvp implements PPMS v1 policy manifest emission, schema-driven
 // fail-closed EPVP v1 policy validation, and BONJOSKI_POLICY_AEGISBOX
-// startup enforcement for Aegisbox.
+// startup enforcement for Aegisbox via github.com/bonjoski/kit/epvp.
 package epvp
 
 import (
@@ -10,30 +10,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
-	"net"
 	"os"
-	"regexp"
-	"sort"
 	"strings"
 	"sync"
+
+	kitepvp "github.com/bonjoski/kit/epvp"
 )
 
 const (
 	// ProtocolVersion is the supported EPVP wire protocol version.
-	ProtocolVersion = "1.0"
+	ProtocolVersion = kitepvp.ProtocolVersion
 	// ToolName is the canonical Aegisbox tool identifier.
 	ToolName = "aegisbox"
 	// PolicyEnvVar is the ambient environment variable carrying the effective policy JSON.
 	PolicyEnvVar = "BONJOSKI_POLICY_AEGISBOX"
 	// MaxEnvPolicyBytes caps BONJOSKI_POLICY_AEGISBOX at 64 KiB.
-	MaxEnvPolicyBytes = 64 << 10
+	MaxEnvPolicyBytes = kitepvp.MaxEnvPolicyBytes
 	// MaxRequestBytes caps incoming EPVP stdin envelopes at 64 KiB.
-	MaxRequestBytes = MaxEnvPolicyBytes
+	MaxRequestBytes = kitepvp.MaxRequestBytes
 	// MaxArrayItems caps per-field list lengths to prevent resource exhaustion.
-	MaxArrayItems = 256
+	MaxArrayItems = kitepvp.MaxArrayItems
 	// MaxStringLen caps individual string values to prevent resource exhaustion.
-	MaxStringLen = 512
+	MaxStringLen = kitepvp.MaxStringLen
 )
 
 // ErrPolicyInvalid is returned when BONJOSKI_POLICY_AEGISBOX fails fail-closed validation.
@@ -61,27 +59,13 @@ func (e *PolicyError) Unwrap() error {
 var embeddedManifest []byte
 
 // Request is the EPVP v1 validation request envelope.
-type Request struct {
-	ProtocolVersion string          `json:"protocol_version"`
-	Tool            string          `json:"tool"`
-	Policy          json.RawMessage `json:"policy"`
-}
+type Request = kitepvp.Request
 
 // ValidationError describes a single fail-closed policy violation without echoing raw policy values.
-type ValidationError struct {
-	Field   string `json:"field"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+type ValidationError = kitepvp.ValidationError
 
 // Response is the EPVP v1 validation response envelope.
-type Response struct {
-	ProtocolVersion string            `json:"protocol_version"`
-	Tool            string            `json:"tool"`
-	Valid           bool              `json:"valid"`
-	Errors          []ValidationError `json:"errors,omitempty"`
-	Warnings        []string          `json:"warnings,omitempty"`
-}
+type Response = kitepvp.Response
 
 // Policy represents the effective runtime policy for Aegisbox.
 type Policy struct {
@@ -223,62 +207,25 @@ func (p Policy) CheckExec(req ExecCheckRequest) error {
 	return nil
 }
 
-type itemSchema struct {
-	Type    string `json:"type"`
-	Pattern string `json:"pattern"`
-	Enum    []any  `json:"enum"`
-	re      *regexp.Regexp
-}
-
-type propSchema struct {
-	Type      string      `json:"type"`
-	Enum      []any       `json:"enum"`
-	Minimum   *float64    `json:"minimum"`
-	Maximum   *float64    `json:"maximum"`
-	MinLength *int        `json:"minLength"`
-	MaxLength *int        `json:"maxLength"`
-	Pattern   string      `json:"pattern"`
-	Items     *itemSchema `json:"items"`
-	re        *regexp.Regexp
-}
-
-type manifestSchema struct {
-	Tool   string `json:"tool"`
-	Schema struct {
-		Required             []string              `json:"required"`
-		AdditionalProperties *bool                 `json:"additionalProperties"`
-		Properties           map[string]propSchema `json:"properties"`
-	} `json:"schema"`
-}
-
 var (
-	schemaOnce sync.Once
-	parsedSpec manifestSchema
+	validatorOnce sync.Once
+	validatorInst *kitepvp.Validator
 )
 
-func loadSchema() *manifestSchema {
-	schemaOnce.Do(func() {
-		if err := json.Unmarshal(embeddedManifest, &parsedSpec); err != nil {
+func validator() *kitepvp.Validator {
+	validatorOnce.Do(func() {
+		v, err := kitepvp.NewValidator(ToolName, embeddedManifest)
+		if err != nil {
 			panic("epvp: corrupt embedded policy.manifest.json: " + err.Error())
 		}
-		for k, p := range parsedSpec.Schema.Properties {
-			if p.Pattern != "" {
-				p.re = regexp.MustCompile(p.Pattern)
-			}
-			if p.Items != nil && p.Items.Pattern != "" {
-				p.Items.re = regexp.MustCompile(p.Items.Pattern)
-			}
-			parsedSpec.Schema.Properties[k] = p
-		}
+		validatorInst = v
 	})
-	return &parsedSpec
+	return validatorInst
 }
 
 // ManifestBytes returns a copy of the embedded canonical PPMS v1 manifest.
 func ManifestBytes() []byte {
-	out := make([]byte, len(embeddedManifest))
-	copy(out, embeddedManifest)
-	return out
+	return validator().ManifestBytes()
 }
 
 // LoadFromEnv reads and strictly validates BONJOSKI_POLICY_AEGISBOX if set.
@@ -294,37 +241,20 @@ func LoadFromEnvValue(raw string, isSet bool) (Policy, bool, error) {
 	if !isSet {
 		return DefaultPolicy(), false, nil
 	}
-	if len(raw) > MaxEnvPolicyBytes {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "PAYLOAD_TOO_LARGE",
-			Message: fmt.Sprintf("%s exceeds %d byte cap", PolicyEnvVar, MaxEnvPolicyBytes),
-		}
-	}
-	if strings.TrimSpace(raw) == "" {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "EMPTY_INPUT",
-			Message: fmt.Sprintf("%s is set but empty", PolicyEnvVar),
-		}
-	}
-
-	errs := ValidatePolicyBlock([]byte(raw))
-	if len(errs) > 0 {
-		return Policy{}, true, &PolicyError{
-			Field:   errs[0].Field,
-			Code:    errs[0].Code,
-			Message: errs[0].Message,
-		}
-	}
-
 	pol := DefaultPolicy()
-	if err := json.Unmarshal([]byte(raw), &pol); err != nil {
-		return Policy{}, true, &PolicyError{
-			Field:   "$",
-			Code:    "MALFORMED_JSON",
-			Message: "failed to decode policy object",
+	if _, err := validator().LoadEnvValueInto(raw, true, &pol); err != nil {
+		var pe *kitepvp.PolicyError
+		if errors.As(err, &pe) {
+			field := pe.Field
+			if pe.Code == "UNKNOWN_FIELD" {
+				field = "$"
+			}
+			return Policy{}, true, &PolicyError{Field: field, Code: pe.Code, Message: pe.Message}
 		}
+		return Policy{}, true, &PolicyError{Field: "$", Code: "MALFORMED_JSON", Message: "failed to decode policy object"}
+	}
+	if errs := validateAegisboxDomains(pol.PinnedDNSDomains); len(errs) > 0 {
+		return Policy{}, true, &PolicyError{Field: errs[0].Field, Code: errs[0].Code, Message: errs[0].Message}
 	}
 	return pol, true, nil
 }
@@ -335,7 +265,7 @@ func DecodePolicyBlock(raw []byte) (Policy, error) {
 	return pol, err
 }
 
-// ValidateReader reads an EPVP v1 JSON request from r and validates the policy block.
+// ValidateReader reads an EPVP v1 JSON request from r and validates the Aegisbox policy block.
 func ValidateReader(r io.Reader) Response {
 	resp := Response{ProtocolVersion: ProtocolVersion, Tool: ToolName}
 	if r == nil {
@@ -360,341 +290,80 @@ func ValidateReader(r io.Reader) Response {
 
 // ValidateBytes validates a raw JSON EPVP v1 request payload.
 func ValidateBytes(raw []byte) Response {
-	resp := Response{ProtocolVersion: ProtocolVersion, Tool: ToolName}
-	req, envErr := decodeEnvelope(raw)
-	if envErr != nil {
-		resp.Errors = []ValidationError{*envErr}
+	resp := validator().ValidateBytes(raw)
+	redactUnknownFieldErrors(resp.Errors)
+	if len(resp.Errors) > 0 {
 		return resp
 	}
-	resp.Errors = append(resp.Errors, validateHeader(req)...)
-	trimmedPol := bytes.TrimSpace(req.Policy)
-	if len(trimmedPol) == 0 || bytes.Equal(trimmedPol, []byte("null")) {
-		resp.Errors = append(resp.Errors, ValidationError{Field: "policy", Code: "REQUIRED_FIELD", Message: "policy object is required"})
+	var req Request
+	if err := json.Unmarshal(raw, &req); err != nil {
+		resp.Errors = append(resp.Errors, ValidationError{Field: "$", Code: "MALFORMED_JSON", Message: "failed to decode validated EPVP request"})
+		resp.Valid = false
 		return resp
 	}
-	if len(trimmedPol) > MaxEnvPolicyBytes {
-		resp.Errors = append(resp.Errors, ValidationError{Field: "policy", Code: "PAYLOAD_TOO_LARGE", Message: fmt.Sprintf("policy object exceeds %d byte cap", MaxEnvPolicyBytes)})
+	pol, decErr := decodeValidatedPolicy(req.Policy)
+	if decErr != nil {
+		resp.Errors = append(resp.Errors, *decErr)
+		resp.Valid = false
 		return resp
 	}
-	resp.Errors = append(resp.Errors, ValidatePolicyBlock(req.Policy)...)
+	resp.Errors = append(resp.Errors, validateAegisboxDomains(pol.PinnedDNSDomains)...)
+	resp.Warnings = append(resp.Warnings, checkAegisboxWarnings(pol)...)
 	resp.Valid = len(resp.Errors) == 0
 	return resp
 }
 
-func decodeEnvelope(raw []byte) (Request, *ValidationError) {
-	if len(raw) > MaxRequestBytes {
-		return Request{}, &ValidationError{Field: "$", Code: "PAYLOAD_TOO_LARGE", Message: fmt.Sprintf("validation payload exceeds %d byte cap", MaxRequestBytes)}
-	}
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
-		return Request{}, &ValidationError{Field: "$", Code: "MALFORMED_JSON", Message: "duplicate or malformed JSON keys in EPVP request"}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	var req Request
-	if err := dec.Decode(&req); err != nil {
-		return Request{}, &ValidationError{Field: "$", Code: "MALFORMED_JSON", Message: "invalid EPVP request JSON"}
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return Request{}, &ValidationError{Field: "$", Code: "TRAILING_DATA", Message: "unexpected trailing data after EPVP request"}
-	}
-	if err := validateExactEnvelopeKeys(raw); err != nil {
-		return Request{}, &ValidationError{Field: "$", Code: "MALFORMED_JSON", Message: "EPVP envelope keys must match canonical lowercase names"}
-	}
-	return req, nil
-}
-
-func validateHeader(req Request) []ValidationError {
-	var errs []ValidationError
-	if req.ProtocolVersion != ProtocolVersion {
-		errs = append(errs, ValidationError{Field: "protocol_version", Code: "UNSUPPORTED_PROTOCOL", Message: fmt.Sprintf("expected protocol_version %q", ProtocolVersion)})
-	}
-	if req.Tool != ToolName {
-		errs = append(errs, ValidationError{Field: "tool", Code: "TOOL_MISMATCH", Message: fmt.Sprintf("expected tool %q", ToolName)})
-	}
-	return errs
-}
-
-// ValidatePolicyBlock validates a raw policy JSON object against the embedded PPMS v1 schema.
-// All error messages are redacted and never echo raw policy values.
+// ValidatePolicyBlock strictly validates a raw policy JSON object against the embedded PPMS v1 schema.
 func ValidatePolicyBlock(rawPolicy []byte) []ValidationError {
-	if len(bytes.TrimSpace(rawPolicy)) > MaxEnvPolicyBytes {
-		return []ValidationError{{Field: "policy", Code: "PAYLOAD_TOO_LARGE", Message: fmt.Sprintf("policy object exceeds %d byte cap", MaxEnvPolicyBytes)}}
+	errs, _ := validator().ValidatePolicyBlock(rawPolicy)
+	redactUnknownFieldErrors(errs)
+	if len(errs) > 0 {
+		return errs
 	}
-	obj, decErr := decodePolicyObject(rawPolicy)
+	pol, decErr := decodeValidatedPolicy(rawPolicy)
 	if decErr != nil {
 		return []ValidationError{*decErr}
 	}
-	spec := loadSchema()
+	return validateAegisboxDomains(pol.PinnedDNSDomains)
+}
+
+func decodeValidatedPolicy(rawPolicy []byte) (Policy, *ValidationError) {
+	pol := DefaultPolicy()
+	if err := json.Unmarshal(rawPolicy, &pol); err != nil {
+		return Policy{}, &ValidationError{Field: "policy", Code: "MALFORMED_JSON", Message: "failed to decode validated policy object"}
+	}
+	return pol, nil
+}
+
+func redactUnknownFieldErrors(errs []ValidationError) {
+	for i := range errs {
+		if errs[i].Code == "UNKNOWN_FIELD" {
+			errs[i].Field = "$"
+		}
+	}
+}
+
+func validateAegisboxDomains(domains []string) []ValidationError {
 	var errs []ValidationError
-	errs = append(errs, checkUnknownAndRequired(spec, obj)...)
-	for _, k := range sortedKeys(obj) {
-		prop, known := spec.Schema.Properties[k]
-		if !known {
-			continue
-		}
-		errs = append(errs, validateProperty(k, prop, obj[k])...)
-	}
-	return errs
-}
-
-func decodePolicyObject(raw []byte) (map[string]any, *ValidationError) {
-	if err := rejectDuplicateJSONKeys(raw); err != nil {
-		return nil, &ValidationError{Field: "policy", Code: "MALFORMED_JSON", Message: "duplicate or malformed JSON keys in policy object"}
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return nil, &ValidationError{Field: "policy", Code: "INVALID_TYPE", Message: "policy must be a JSON object"}
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, &ValidationError{Field: "policy", Code: "TRAILING_DATA", Message: "unexpected trailing data in policy object"}
-	}
-	return obj, nil
-}
-
-func validateExactEnvelopeKeys(raw []byte) error {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return err
-	}
-	for k := range top {
-		if k != "protocol_version" && k != "tool" && k != "policy" {
-			return fmt.Errorf("non-canonical envelope key")
-		}
-	}
-	return nil
-}
-
-func rejectDuplicateJSONKeys(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	return checkDuplicateTokens(dec)
-}
-
-func checkDuplicateTokens(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	switch delim {
-	case '{':
-		seen := make(map[string]struct{})
-		for dec.More() {
-			kTok, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			k, ok := kTok.(string)
-			if !ok {
-				return fmt.Errorf("expected object key")
-			}
-			if _, dup := seen[k]; dup {
-				return fmt.Errorf("duplicate key")
-			}
-			seen[k] = struct{}{}
-			if err := checkDuplicateTokens(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := endTok.(json.Delim); !ok || d != '}' {
-			return fmt.Errorf("expected closing brace")
-		}
-	case '[':
-		for dec.More() {
-			if err := checkDuplicateTokens(dec); err != nil {
-				return err
-			}
-		}
-		endTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := endTok.(json.Delim); !ok || d != ']' {
-			return fmt.Errorf("expected closing bracket")
-		}
-	}
-	return nil
-}
-
-func checkUnknownAndRequired(spec *manifestSchema, obj map[string]any) []ValidationError {
-	var errs []ValidationError
-	denyAdditional := spec.Schema.AdditionalProperties == nil || !*spec.Schema.AdditionalProperties
-	if denyAdditional {
-		for _, k := range sortedKeys(obj) {
-			if _, ok := spec.Schema.Properties[k]; !ok {
-				errs = append(errs, ValidationError{Field: "$", Code: "UNKNOWN_FIELD", Message: "unknown policy field rejected (additionalProperties=false)"})
-			}
-		}
-	}
-	for _, reqField := range spec.Schema.Required {
-		if _, ok := obj[reqField]; !ok {
-			errs = append(errs, ValidationError{Field: reqField, Code: "REQUIRED_FIELD", Message: fmt.Sprintf("%s is required", reqField)})
+	for i, d := range domains {
+		if len(d) > 253 {
+			errs = append(errs, ValidationError{
+				Field:   fmt.Sprintf("pinned_dns_domains[%d]", i),
+				Code:    "INVALID_VALUE",
+				Message: "hostname exceeds RFC 1035 maximum length of 253 characters",
+			})
 		}
 	}
 	return errs
 }
 
-func validateProperty(field string, prop propSchema, val any) []ValidationError {
-	switch prop.Type {
-	case "string":
-		return validateString(field, prop, val)
-	case "boolean":
-		if _, ok := val.(bool); !ok {
-			return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be a boolean"}}
-		}
-	case "integer":
-		return validateInt(field, prop, val)
-	case "number":
-		return validateNumber(field, prop, val)
-	case "array":
-		return validateArray(field, prop, val)
-	case "object":
-		if _, ok := val.(map[string]any); !ok {
-			return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be an object"}}
-		}
+func checkAegisboxWarnings(pol Policy) []string {
+	var warnings []string
+	if !pol.EphemeralCOW {
+		warnings = append(warnings, "ephemeral_cow=false weakens copy-on-write isolation")
 	}
-	return nil
-}
-
-func validateString(field string, prop propSchema, val any) []ValidationError {
-	s, ok := val.(string)
-	if !ok {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be a string"}}
+	if pol.NetworkIsolation == "bridge" {
+		warnings = append(warnings, "network_isolation=bridge permits outbound network egress beyond pinned DNS allowlist")
 	}
-	if len(s) > MaxStringLen || hasControlChars(s) {
-		return []ValidationError{{Field: field, Code: "INVALID_VALUE", Message: field + " contains control chars or exceeds max length"}}
-	}
-	if prop.MinLength != nil && len(s) < *prop.MinLength {
-		return []ValidationError{{Field: field, Code: "OUT_OF_RANGE", Message: field + " shorter than minLength"}}
-	}
-	if prop.MaxLength != nil && len(s) > *prop.MaxLength {
-		return []ValidationError{{Field: field, Code: "OUT_OF_RANGE", Message: field + " exceeds maxLength"}}
-	}
-	if prop.re != nil && !prop.re.MatchString(s) {
-		return []ValidationError{{Field: field, Code: "INVALID_VALUE", Message: field + " failed pattern validation"}}
-	}
-	if len(prop.Enum) > 0 && !inEnum(prop.Enum, s) {
-		return []ValidationError{{Field: field, Code: "INVALID_ENUM", Message: field + " value not allowed"}}
-	}
-	return nil
-}
-
-func validateInt(field string, prop propSchema, val any) []ValidationError {
-	num, ok := val.(json.Number)
-	if !ok || strings.ContainsAny(num.String(), ".eE") {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be an integer"}}
-	}
-	n, err := num.Int64()
-	if err != nil || n == math.MinInt64 {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be a valid integer"}}
-	}
-	f := float64(n)
-	if (prop.Minimum != nil && f < *prop.Minimum) || (prop.Maximum != nil && f > *prop.Maximum) {
-		return []ValidationError{{Field: field, Code: "OUT_OF_RANGE", Message: field + " value out of allowed range"}}
-	}
-	return nil
-}
-
-func validateNumber(field string, prop propSchema, val any) []ValidationError {
-	num, ok := val.(json.Number)
-	if !ok {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be a number"}}
-	}
-	f, err := num.Float64()
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be finite"}}
-	}
-	if (prop.Minimum != nil && f < *prop.Minimum) || (prop.Maximum != nil && f > *prop.Maximum) {
-		return []ValidationError{{Field: field, Code: "OUT_OF_RANGE", Message: field + " value out of allowed range"}}
-	}
-	return nil
-}
-
-func validateArray(field string, prop propSchema, val any) []ValidationError {
-	arr, ok := val.([]any)
-	if !ok {
-		return []ValidationError{{Field: field, Code: "INVALID_TYPE", Message: field + " must be an array"}}
-	}
-	if len(arr) > MaxArrayItems {
-		return []ValidationError{{Field: field, Code: "LIMIT_EXCEEDED", Message: field + " exceeds max items"}}
-	}
-	if prop.Items == nil {
-		return nil
-	}
-	var errs []ValidationError
-	for i, elem := range arr {
-		if e := validateArrayItem(fmt.Sprintf("%s[%d]", field, i), prop.Items, elem); e != nil {
-			errs = append(errs, *e)
-		}
-	}
-	return errs
-}
-
-func validateArrayItem(field string, item *itemSchema, elem any) *ValidationError {
-	switch item.Type {
-	case "string":
-		s, ok := elem.(string)
-		if !ok {
-			return &ValidationError{Field: field, Code: "INVALID_TYPE", Message: field + " must be a string"}
-		}
-		if len(s) > MaxStringLen || hasControlChars(s) || strings.TrimSpace(s) == "" || strings.ContainsAny(s, " \t") {
-			return &ValidationError{Field: field, Code: "INVALID_VALUE", Message: field + " contains invalid characters or whitespace"}
-		}
-		if item.re != nil && !item.re.MatchString(s) {
-			return &ValidationError{Field: field, Code: "INVALID_VALUE", Message: field + " failed pattern validation"}
-		}
-		if strings.HasPrefix(field, "pinned_dns_domains[") && (len(s) > 253 || net.ParseIP(s) != nil) {
-			return &ValidationError{Field: field, Code: "INVALID_VALUE", Message: "pinned_dns_domains entries must be DNS hostnames (not IP literals) <= 253 bytes"}
-		}
-		if len(item.Enum) > 0 && !inEnum(item.Enum, s) {
-			return &ValidationError{Field: field, Code: "INVALID_ENUM", Message: field + " value not allowed"}
-		}
-	case "integer":
-		num, ok := elem.(json.Number)
-		if !ok || strings.ContainsAny(num.String(), ".eE") {
-			return &ValidationError{Field: field, Code: "INVALID_TYPE", Message: field + " must be an integer"}
-		}
-		if _, err := num.Int64(); err != nil {
-			return &ValidationError{Field: field, Code: "INVALID_TYPE", Message: field + " invalid integer"}
-		}
-	}
-	return nil
-}
-
-func inEnum(enum []any, target string) bool {
-	for _, e := range enum {
-		if s, ok := e.(string); ok && s == target {
-			return true
-		}
-	}
-	return false
-}
-
-func hasControlChars(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) {
-			return true
-		}
-	}
-	return false
-}
-
-func sortedKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return warnings
 }

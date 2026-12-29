@@ -80,10 +80,10 @@ func (s *Supervisor) warmPool() {
 		return
 	}
 	poolSize := s.poolSize
+	s.wg.Add(poolSize)
 	s.mu.RUnlock()
 
 	for i := 0; i < poolSize; i++ {
-		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -151,22 +151,24 @@ func (s *Supervisor) StartVM(ctx context.Context, req *ipcv1.StartVMRequest) (*A
 
 	if req.UseSnapshotPool {
 		select {
-		case pooled := <-s.pool:
-			// Attach caller's workspace mount to pooled handle; if unsupported or failed, discard and spawn fresh.
-			if req.WorkspacePath != "" {
-				if mounter, ok := pooled.(vmm.WorkspaceMounter); ok {
-					if mErr := mounter.SetWorkspaceMount(req.WorkspacePath); mErr == nil {
-						handle = pooled
+		case pooled, ok := <-s.pool:
+			if ok && pooled != nil {
+				// Attach caller's workspace mount to pooled handle; if unsupported or failed, discard and spawn fresh.
+				if req.WorkspacePath != "" {
+					if mounter, ok := pooled.(vmm.WorkspaceMounter); ok {
+						if mErr := mounter.SetWorkspaceMount(req.WorkspacePath); mErr == nil {
+							handle = pooled
+						} else {
+							_ = pooled.Kill(ctx)
+						}
 					} else {
 						_ = pooled.Kill(ctx)
 					}
 				} else {
-					_ = pooled.Kill(ctx)
+					handle = pooled
 				}
-			} else {
-				handle = pooled
+				go s.warmPool()
 			}
-			go s.warmPool()
 		default:
 		}
 	}
@@ -315,10 +317,24 @@ func (s *Supervisor) TeardownAll(ctx context.Context) {
 	s.wg.Wait()
 
 	s.mu.Lock()
-	close(s.pool)
-	for handle := range s.pool {
-		_ = s.driver.Teardown(ctx, handle)
+	var pooledHandles []vmm.VMHandle
+drainLoop:
+	for {
+		select {
+		case handle := <-s.pool:
+			if handle != nil {
+				pooledHandles = append(pooledHandles, handle)
+			}
+		default:
+			break drainLoop
+		}
 	}
 	s.mu.Unlock()
-	vmm.FlushVirtiofsCache()
+
+	for _, handle := range pooledHandles {
+		_ = s.driver.Teardown(ctx, handle)
+	}
+	if len(instances) == 0 && len(pooledHandles) == 0 {
+		vmm.FlushVirtiofsCache()
+	}
 }

@@ -48,6 +48,7 @@ type Server struct {
 	listener   net.Listener
 	mu         sync.Mutex
 	running    bool
+	stopped    bool
 }
 
 // NewServer initializes an IPC server with an integrated session token store.
@@ -120,18 +121,37 @@ func (s *Server) RegisterDaemonService(impl ipcv1.AegisboxDaemonServiceServer) {
 
 // Serve starts the server on the provided secure listener.
 func (s *Server) Serve(l net.Listener) error {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return grpc.ErrServerStopped
+	}
+	grpcSrv := s.grpcServer
+	s.mu.Unlock()
+
 	if l != nil && l.Addr() != nil && l.Addr().Network() == "unix" {
 		if err := s.tokens.WriteAdminSecretFile(l.Addr().String()); err != nil {
 			return err
 		}
+		defer func() { _ = s.tokens.CleanupAdminSecretFile() }()
 	}
 
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return grpc.ErrServerStopped
+	}
 	s.listener = l
 	s.running = true
 	s.mu.Unlock()
 
-	return s.grpcServer.Serve(l)
+	err := grpcSrv.Serve(l)
+
+	s.mu.Lock()
+	s.running = false
+	s.mu.Unlock()
+
+	return err
 }
 
 // TokenStore returns the underlying token manager.
@@ -139,24 +159,30 @@ func (s *Server) TokenStore() *TokenStore {
 	return s.tokens
 }
 
-// GracefulStop gracefully stops the gRPC server and closes the listener.
+// GracefulStop gracefully stops the gRPC server and closes the listener without holding s.mu across blocking calls.
 func (s *Server) GracefulStop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running {
-		s.grpcServer.GracefulStop()
-		s.running = false
+	s.stopped = true
+	s.running = false
+	grpcSrv := s.grpcServer
+	s.mu.Unlock()
+
+	if grpcSrv != nil {
+		grpcSrv.GracefulStop()
 	}
 	_ = s.tokens.CleanupAdminSecretFile()
 }
 
-// Stop forcefully terminates the server.
+// Stop forcefully terminates the server without holding s.mu across blocking calls.
 func (s *Server) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running {
-		s.grpcServer.Stop()
-		s.running = false
+	s.stopped = true
+	s.running = false
+	grpcSrv := s.grpcServer
+	s.mu.Unlock()
+
+	if grpcSrv != nil {
+		grpcSrv.Stop()
 	}
 	_ = s.tokens.CleanupAdminSecretFile()
 }

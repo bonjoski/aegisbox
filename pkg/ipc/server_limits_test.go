@@ -116,3 +116,161 @@ func TestAdversarial_GRPCServerMessageSizeAndTimeoutLimits(t *testing.T) {
 		t.Fatalf("normal Heartbeat failed: hb=%v err=%v", hb, err)
 	}
 }
+
+type blockingHeartbeatServer struct {
+	mockDaemonServer
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingHeartbeatServer) Heartbeat(ctx context.Context, req *ipcv1.HeartbeatRequest) (*ipcv1.HeartbeatResponse, error) {
+	close(b.entered)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return b.mockDaemonServer.Heartbeat(ctx, req)
+}
+
+func TestAdversarial_IPCServerStopInterruptsGracefulStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping unix domain socket test on windows")
+	}
+	tempDir, err := os.MkdirTemp("", "agstop_*")
+	if err != nil {
+		t.Fatalf("os.MkdirTemp: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+	sockPath := filepath.Join(tempDir, "stop.sock")
+	ln, err := ListenSecureIPC(sockPath)
+	if err != nil {
+		t.Fatalf("ListenSecureIPC: %v", err)
+	}
+	defer ln.Close()
+
+	tokens := NewTokenStore(time.Hour)
+	srv := NewServer(tokens)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	srv.RegisterDaemonService(&blockingHeartbeatServer{
+		mockDaemonServer: mockDaemonServer{tokens: tokens},
+		entered:          entered,
+		release:          release,
+	})
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ln) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, err := NewClient(ctx, sockPath)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+	if _, err := client.Authenticate(ctx, "v1.0.0"); err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+
+	rpcDone := make(chan error, 1)
+	go func() {
+		_, err := client.Heartbeat(ctx)
+		rpcDone <- err
+	}()
+	<-entered
+
+	// GracefulStop blocks while RPC is in-flight; wait until listener stops accepting before calling Stop().
+	gracefulDone := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(gracefulDone)
+	}()
+
+	// Wait until GracefulStop has closed the listening socket (proving it entered drain).
+	pollDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(pollDeadline) {
+		c, dialErr := DialSecureIPC(ctx, sockPath)
+		if dialErr != nil {
+			break
+		}
+		_ = c.Close()
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Second concurrent GracefulStop must not return before the in-flight RPC finishes draining.
+	graceful2Done := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(graceful2Done)
+	}()
+	select {
+	case <-graceful2Done:
+		close(release)
+		t.Fatal("second GracefulStop() returned before in-flight RPC drained")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		srv.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("Stop() deadlocked waiting on s.mu held by GracefulStop()")
+	}
+	close(release)
+
+	select {
+	case <-gracefulDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("GracefulStop() did not finish after Stop()")
+	}
+	select {
+	case <-graceful2Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second GracefulStop() did not finish after Stop()")
+	}
+	<-rpcDone
+	<-serveDone
+
+	// Admin token file must not remain orphaned after Serve and Stop return.
+	if _, statErr := os.Stat(filepath.Join(tempDir, "admin.token")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected admin.token to be cleaned up, stat err=%v", statErr)
+	}
+}
+
+func TestAdversarial_IPCServerCleansAdminTokenOnEarlyStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping unix domain socket test on windows")
+	}
+	for i := 0; i < 10; i++ {
+		tempDir, err := os.MkdirTemp("", "agtok_*")
+		if err != nil {
+			t.Fatalf("os.MkdirTemp: %v", err)
+		}
+		sockPath := filepath.Join(tempDir, "s.sock")
+		ln, err := ListenSecureIPC(sockPath)
+		if err != nil {
+			_ = os.RemoveAll(tempDir)
+			t.Fatalf("ListenSecureIPC: %v", err)
+		}
+		srv := NewServer(NewTokenStore(time.Hour))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = srv.Serve(ln)
+		}()
+		srv.Stop()
+		<-done
+		_ = ln.Close()
+		if _, statErr := os.Stat(filepath.Join(tempDir, "admin.token")); !os.IsNotExist(statErr) {
+			_ = os.RemoveAll(tempDir)
+			t.Fatalf("iter %d: admin.token leaked after concurrent Serve/Stop: %v", i, statErr)
+		}
+		_ = os.RemoveAll(tempDir)
+	}
+}

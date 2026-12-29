@@ -84,3 +84,48 @@ func TestAdversarial_CredentialProxyMaxHeaderAndSlowloris(t *testing.T) {
 		t.Fatalf("expected HTTP 431 for oversized header, got status=%q err=%v", statusLine, err)
 	}
 }
+
+func TestAdversarial_CredentialProxyServeErrorPropagation(t *testing.T) {
+	p, err := NewCredentialProxy(Config{
+		SessionID:   "serve-err-check",
+		HostSecrets: map[string]string{"OPENAI_API_KEY": "sk-test-123"},
+	})
+	if err != nil {
+		t.Fatalf("NewCredentialProxy: %v", err)
+	}
+	if p.Errors() == nil {
+		t.Fatal("expected non-nil Errors() channel")
+	}
+	p.Start()
+	// Force unexpected listener closure before Close() to verify Serve error propagation.
+	_ = p.listener.Close()
+
+	select {
+	case serveErr := <-p.Errors():
+		if serveErr == nil {
+			t.Fatal("expected non-nil error from Errors() after forced listener close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Serve error propagation")
+	}
+	_ = p.Close()
+}
+
+func TestAdversarial_CredentialProxyConcurrentStartAndClose(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		p, err := NewCredentialProxy(Config{
+			SessionID:   "concurrent-start-close",
+			HostSecrets: map[string]string{"OPENAI_API_KEY": "sk-test-123"},
+		})
+		if err != nil {
+			t.Fatalf("NewCredentialProxy: %v", err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Start()
+		}()
+		_ = p.Close()
+		<-done
+	}
+}

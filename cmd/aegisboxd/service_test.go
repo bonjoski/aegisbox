@@ -226,3 +226,75 @@ func TestDaemonServer_InterceptAndApproval(t *testing.T) {
 		t.Fatalf("timed out waiting for intercept resolution")
 	}
 }
+
+type teardownHookDriver struct {
+	vmm.HypervisorDriver
+	onTeardown func(vmm.VMHandle)
+}
+
+func (d *teardownHookDriver) Teardown(ctx context.Context, handle vmm.VMHandle) error {
+	if d.onTeardown != nil {
+		d.onTeardown(handle)
+	}
+	return d.HypervisorDriver.Teardown(ctx, handle)
+}
+
+func TestSupervisor_TeardownAllReleasesLockBeforePoolTeardown(t *testing.T) {
+	var sup *Supervisor
+	pooledChecked := make(chan struct{})
+	var closeOnce bool
+
+	drv := &teardownHookDriver{
+		HypervisorDriver: vmm.NewLocalProcessDriver(),
+		onTeardown: func(_ vmm.VMHandle) {
+			// ActiveCount() acquires sup.mu.RLock(); this would deadlock if TeardownAll
+			// held sup.mu.Lock() across s.driver.Teardown(ctx, handle).
+			_ = sup.ActiveCount()
+			if !closeOnce {
+				closeOnce = true
+				close(pooledChecked)
+			}
+		},
+	}
+
+	sup = NewSupervisor(drv, 3, 1)
+	// Wait for warmPool to populate at least 1 pooled handle or wait inside wg via TeardownAll.
+	sup.wg.Wait()
+	sup.TeardownAll(context.Background())
+
+	select {
+	case <-pooledChecked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected pooled handle Teardown hook to run without deadlock")
+	}
+}
+
+func TestSupervisor_StartVMDoesNotPanicAfterTeardownAndWarmPoolRace(t *testing.T) {
+	sup := NewSupervisor(vmm.NewLocalProcessDriver(), 4, 2)
+	sup.wg.Wait()
+
+	sup.TeardownAll(context.Background())
+
+	// Calling StartVM with UseSnapshotPool=true and non-empty WorkspacePath after TeardownAll must not panic.
+	if _, _, err := sup.StartVM(context.Background(), &ipcv1.StartVMRequest{
+		Profile:         "standard",
+		WorkspacePath:   t.TempDir(),
+		UseSnapshotPool: true,
+	}); err == nil {
+		t.Fatal("expected StartVM after TeardownAll to return shutdown error")
+	}
+
+	// Concurrent StartVM(UseSnapshotPool=true) + TeardownAll must not trigger WaitGroup Add/Wait race or panic.
+	sup2 := NewSupervisor(vmm.NewLocalProcessDriver(), 4, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _, _ = sup2.StartVM(context.Background(), &ipcv1.StartVMRequest{
+			Profile:         "standard",
+			WorkspacePath:   t.TempDir(),
+			UseSnapshotPool: true,
+		})
+	}()
+	sup2.TeardownAll(context.Background())
+	<-done
+}

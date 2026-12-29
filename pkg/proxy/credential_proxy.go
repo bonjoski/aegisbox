@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -303,7 +304,10 @@ type CredentialProxy struct {
 	client     *http.Client
 	mu         sync.RWMutex
 	started    bool
+	closed     bool
 	auditCount int
+	wg         sync.WaitGroup
+	errCh      chan error
 }
 
 // NewCredentialProxy creates and initializes a new CredentialProxy.
@@ -459,6 +463,7 @@ func NewCredentialProxy(cfg Config) (*CredentialProxy, error) {
 			Timeout:   120 * time.Second,
 			Transport: transport,
 		},
+		errCh: make(chan error, 1),
 	}
 
 	p.server = &http.Server{
@@ -473,21 +478,42 @@ func NewCredentialProxy(cfg Config) (*CredentialProxy, error) {
 	return p, nil
 }
 
+// Errors returns a single-buffered channel receiving at most one unexpected Serve error.
+// The channel is never closed; callers should select on it rather than ranging over it.
+func (p *CredentialProxy) Errors() <-chan error {
+	return p.errCh
+}
+
 // Start launches the loopback proxy in the background.
 func (p *CredentialProxy) Start() {
 	p.mu.Lock()
+	if p.started || p.closed {
+		p.mu.Unlock()
+		return
+	}
 	p.started = true
+	srv := p.server
+	ln := p.listener
+	p.wg.Add(1)
 	p.mu.Unlock()
+
 	go func() {
-		_ = p.server.Serve(p.listener)
+		defer p.wg.Done()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			select {
+			case p.errCh <- err:
+			default:
+			}
+		}
 	}()
 }
 
 // Close gracefully shuts down the credential proxy and closes the listener even if Start was never called.
 func (p *CredentialProxy) Close() error {
-	p.mu.RLock()
+	p.mu.Lock()
+	p.closed = true
 	started := p.started
-	p.mu.RUnlock()
+	p.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := p.server.Shutdown(ctx)
@@ -496,6 +522,7 @@ func (p *CredentialProxy) Close() error {
 			err = cErr
 		}
 	}
+	p.wg.Wait()
 	return err
 }
 
@@ -555,32 +582,36 @@ func (p *CredentialProxy) SandboxEnv() map[string]string {
 	return env
 }
 
+func (p *CredentialProxy) tokenMatches(candidate string) bool {
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(p.proxyToken)) == 1
+}
+
 func (p *CredentialProxy) authenticateRequest(r *http.Request) bool {
 	// Check standard headers: Authorization: Bearer <token>
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		if token == p.proxyToken {
+		if p.tokenMatches(token) {
 			return true
 		}
 	}
 
 	// Check x-api-key (Anthropic / Cohere / AWS / etc.)
-	if val := r.Header.Get("x-api-key"); val == p.proxyToken {
+	if p.tokenMatches(r.Header.Get("x-api-key")) {
 		return true
 	}
 
 	// Check x-goog-api-key (Google Gemini)
-	if val := r.Header.Get("x-goog-api-key"); val == p.proxyToken {
+	if p.tokenMatches(r.Header.Get("x-goog-api-key")) {
 		return true
 	}
 
 	// Check api-key (Azure OpenAI)
-	if val := r.Header.Get("api-key"); val == p.proxyToken {
+	if p.tokenMatches(r.Header.Get("api-key")) {
 		return true
 	}
 
 	// Check ?key=<token> in URL query (Google Gemini / API Gateway)
-	if val := r.URL.Query().Get("key"); val == p.proxyToken {
+	if p.tokenMatches(r.URL.Query().Get("key")) {
 		return true
 	}
 
@@ -588,7 +619,7 @@ func (p *CredentialProxy) authenticateRequest(r *http.Request) bool {
 	for _, spec := range p.routes {
 		if spec.AuthHeader != "" {
 			val := r.Header.Get(spec.AuthHeader)
-			if val == p.proxyToken || val == "Bearer "+p.proxyToken {
+			if p.tokenMatches(val) || (strings.HasPrefix(val, "Bearer ") && p.tokenMatches(strings.TrimPrefix(val, "Bearer "))) {
 				return true
 			}
 		}

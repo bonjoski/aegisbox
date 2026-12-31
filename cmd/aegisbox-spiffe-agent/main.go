@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -24,8 +25,8 @@ const (
 
 // AgentConfig configures the in-guest SPIFFE proxy shim.
 type AgentConfig struct {
-	SocketPath string
-	HostAddr   string
+	SocketPath  string
+	HostAddr    string
 	DialTimeout time.Duration
 }
 
@@ -155,9 +156,10 @@ func main() {
 
 	fmt.Printf("⚡ [SPIFFE-Agent] Workload shim listening on %s -> forwarding to %s\n", *socketFlag, *hostAddrFlag)
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+	stop()
 
 	fmt.Println("\n⚡ [SPIFFE-Agent] Stopping shim...")
 	_ = agent.Stop()

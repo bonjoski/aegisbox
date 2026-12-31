@@ -160,7 +160,13 @@ func (s *Server) TokenStore() *TokenStore {
 }
 
 // GracefulStop gracefully stops the gRPC server and closes the listener without holding s.mu across blocking calls.
+// If graceful shutdown does not complete within 5s, it falls back to forceful Stop().
 func (s *Server) GracefulStop() {
+	s.GracefulStopWithTimeout(5 * time.Second)
+}
+
+// GracefulStopWithTimeout gracefully stops the gRPC server, falling back to Stop() if timeout elapses.
+func (s *Server) GracefulStopWithTimeout(timeout time.Duration) {
 	s.mu.Lock()
 	s.stopped = true
 	s.running = false
@@ -168,7 +174,13 @@ func (s *Server) GracefulStop() {
 	s.mu.Unlock()
 
 	if grpcSrv != nil {
-		grpcSrv.GracefulStop()
+		if timeout > 0 {
+			timer := time.AfterFunc(timeout, grpcSrv.Stop)
+			grpcSrv.GracefulStop()
+			timer.Stop()
+		} else {
+			grpcSrv.GracefulStop()
+		}
 	}
 	_ = s.tokens.CleanupAdminSecretFile()
 }

@@ -105,16 +105,16 @@ func main() {
 	}()
 
 	// 6. Signal handling for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	select {
-	case sig := <-sigChan:
-		if *foregroundFlag {
-			log.Printf("[INFO] Received signal %v, initiating graceful shutdown...", sig)
-		}
-	case err := <-serverErr:
+	if err := waitForSignalOrError(sigCtx, serverErr); err != nil {
+		stop()
 		log.Fatalf("[FATAL] Server encountered runtime error: %v", err)
+	}
+	stop()
+	if *foregroundFlag {
+		log.Printf("[INFO] Received shutdown signal, initiating graceful shutdown...")
 	}
 
 	// Graceful teardown
@@ -132,5 +132,14 @@ func main() {
 
 	if *foregroundFlag {
 		log.Printf("[INFO] aegisboxd shutdown complete.")
+	}
+}
+
+func waitForSignalOrError(ctx context.Context, serverErr <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-serverErr:
+		return err
 	}
 }

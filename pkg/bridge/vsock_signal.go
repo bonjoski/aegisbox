@@ -22,17 +22,18 @@ const DefaultWatchdogTimeout = 2 * time.Second
 
 // HostBridge manages host-side signal trapping, heartbeat transmission, and guest event reception.
 type HostBridge struct {
-	conn       io.ReadWriteCloser
-	writeMu    sync.Mutex
-	sigChan    chan os.Signal
-	exitChan   chan int
-	oomChan    chan uint32
-	errChan    chan error
-	done       chan struct{}
-	closeOnce  sync.Once
-	wg         sync.WaitGroup
+	conn         io.ReadWriteCloser
+	writeMu      sync.Mutex
+	sigChan      chan os.Signal
+	exitChan     chan int
+	oomChan      chan uint32
+	errChan      chan error
+	done         chan struct{}
+	stateMu      sync.Mutex
+	closeOnce    sync.Once
+	wg           sync.WaitGroup
 	heartbeatSeq uint32
-	closed     atomic.Bool
+	closed       atomic.Bool
 }
 
 // NewHostBridge creates a HostBridge using an established connection to the guest.
@@ -69,11 +70,18 @@ func (hb *HostBridge) StartSignalTrap(signals ...os.Signal) {
 		signals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
 	}
 
+	hb.stateMu.Lock()
+	if hb.closed.Load() {
+		hb.stateMu.Unlock()
+		return
+	}
 	signal.Notify(hb.sigChan, signals...)
-
 	hb.wg.Add(1)
+	hb.stateMu.Unlock()
+
 	go func() {
 		defer hb.wg.Done()
+		defer signal.Stop(hb.sigChan)
 		for {
 			select {
 			case <-hb.done:
@@ -94,7 +102,14 @@ func (hb *HostBridge) StartHeartbeat(interval time.Duration) {
 		interval = DefaultHeartbeatInterval
 	}
 
+	hb.stateMu.Lock()
+	if hb.closed.Load() {
+		hb.stateMu.Unlock()
+		return
+	}
 	hb.wg.Add(1)
+	hb.stateMu.Unlock()
+
 	go func() {
 		defer hb.wg.Done()
 		ticker := time.NewTicker(interval)
@@ -214,9 +229,12 @@ func (hb *HostBridge) ErrChan() <-chan error {
 func (hb *HostBridge) Close() error {
 	var closeErr error
 	hb.closeOnce.Do(func() {
+		hb.stateMu.Lock()
 		hb.closed.Store(true)
 		signal.Stop(hb.sigChan)
 		close(hb.done)
+		hb.stateMu.Unlock()
+
 		closeErr = hb.conn.Close()
 		hb.wg.Wait()
 		close(hb.exitChan)
@@ -228,28 +246,28 @@ func (hb *HostBridge) Close() error {
 
 // GuestInitOpts configures behavior for the in-guest signal supervisor.
 type GuestInitOpts struct {
-	HeartbeatTimeout   time.Duration
-	OnWatchdogTimeout  func()
-	OnSignalReceived   func(sig syscall.Signal)
-	InitialPGID        int
-	InitialPID         int
+	HeartbeatTimeout  time.Duration
+	OnWatchdogTimeout func()
+	OnSignalReceived  func(sig syscall.Signal)
+	InitialPGID       int
+	InitialPID        int
 }
 
 // GuestInit manages signal dispatch to child process groups, responds to heartbeats,
 // and enforces a watchdog that terminates child processes if the host abruptly dies.
 type GuestInit struct {
-	conn             io.ReadWriteCloser
-	opts             GuestInitOpts
-	writeMu          sync.Mutex
-	procMu           sync.RWMutex
-	targetPGID       int
-	targetPID        int
-	heartbeatReset   chan struct{}
-	done             chan struct{}
-	closeOnce        sync.Once
-	wg               sync.WaitGroup
-	closed           atomic.Bool
-	watchdogFired    atomic.Bool
+	conn           io.ReadWriteCloser
+	opts           GuestInitOpts
+	writeMu        sync.Mutex
+	procMu         sync.RWMutex
+	targetPGID     int
+	targetPID      int
+	heartbeatReset chan struct{}
+	done           chan struct{}
+	closeOnce      sync.Once
+	wg             sync.WaitGroup
+	closed         atomic.Bool
+	watchdogFired  atomic.Bool
 }
 
 // NewGuestInit initializes the in-guest signal handler and watchdog over the given vsock connection.

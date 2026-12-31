@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/ipc"
 	ipcv1 "github.com/bonjoski/aegisbox/pkg/ipc/v1"
@@ -63,24 +65,35 @@ func main() {
 		}
 	}()
 
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	select {
-	case sig := <-sigChan:
-		if *foregroundFlag {
-			log.Printf("[INFO] Received signal %v, shutting down...", sig)
-		}
-	case err := <-serverErr:
+	if err := waitForNetdSignalOrError(sigCtx, serverErr); err != nil {
+		stop()
 		log.Fatalf("[FATAL] Server runtime error: %v", err)
 	}
+	stop()
+	if *foregroundFlag {
+		log.Printf("[INFO] Received shutdown signal, shutting down...")
+	}
 
+	timer := time.AfterFunc(5*time.Second, grpcServer.Stop)
 	grpcServer.GracefulStop()
+	timer.Stop()
 	if err := ipc.RemoveConfinedFile(socketPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("[WARN] Failed to unlink socket %s: %v", socketPath, err)
 	}
 
 	if *foregroundFlag {
 		log.Printf("[INFO] aegisbox-netd shutdown complete.")
+	}
+}
+
+func waitForNetdSignalOrError(ctx context.Context, serverErr <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-serverErr:
+		return err
 	}
 }

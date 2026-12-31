@@ -3,7 +3,9 @@ package bridge
 import (
 	"context"
 	"net"
+	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -369,4 +371,40 @@ func TestConcurrentBridgeOperations(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+func TestHostBridgeSignalTrapCloseRaceAndNoLeak(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+
+	for i := 0; i < 10; i++ {
+		hostConn, guestConn := net.Pipe()
+		hb := NewHostBridge(hostConn)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			hb.StartSignalTrap(os.Interrupt, syscall.SIGTERM)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = hb.Close()
+		}()
+		wg.Wait()
+
+		// Calling StartSignalTrap after Close must be a safe no-op.
+		hb.StartSignalTrap(os.Interrupt)
+		_ = guestConn.Close()
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= baseline {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := runtime.NumGoroutine(); got > baseline+1 {
+		t.Errorf("possible goroutine leak after HostBridge Close: baseline=%d, current=%d", baseline, got)
+	}
 }

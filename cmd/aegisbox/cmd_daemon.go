@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -361,18 +363,25 @@ func daemonStart(ctx context.Context, extraArgs []string) error {
 
 	daemonBin, err := exec.LookPath("aegisboxd")
 	if err != nil {
-		self, _ := os.Executable()
-		candidate := fmt.Sprintf("%s/aegisboxd", os.Getenv("GOPATH")+"/bin")
-		if _, err := os.Stat(candidate); err == nil {
-			daemonBin = candidate
-		} else {
-			daemonBin = self + "d"
+		if gopath := os.Getenv("GOPATH"); gopath != "" {
+			candidate := filepath.Join(gopath, "bin", "aegisboxd")
+			// #nosec G703 -- GOPATH/bin/aegisboxd fallback lookup
+			if _, statErr := os.Stat(candidate); statErr == nil {
+				daemonBin = candidate
+			}
+		}
+		if daemonBin == "" {
+			if self, selfErr := os.Executable(); selfErr == nil {
+				daemonBin = self + "d"
+			} else {
+				daemonBin = "aegisboxd"
+			}
 		}
 	}
 
-	cmd := exec.Command(daemonBin, extraArgs...)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	cmd := buildDaemonCommand(ctx, daemonBin, extraArgs)
+	stderrBuf := &limitedStderrBuffer{limit: 64 * 1024}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to spawn aegisboxd: %w", err)
@@ -395,6 +404,54 @@ func daemonStart(ctx context.Context, extraArgs []string) error {
 
 	fmt.Printf("Started aegisboxd (PID %d)\n", cmd.Process.Pid)
 	return nil
+}
+
+// buildDaemonCommand constructs the detached aegisboxd command using context.WithoutCancel
+// so cancelling or exiting the launcher CLI does not kill the background daemon.
+func buildDaemonCommand(ctx context.Context, daemonBin string, extraArgs []string) *exec.Cmd {
+	// #nosec G204,G702 -- daemonBin is resolved via exec.LookPath/GOPATH/os.Executable; extraArgs are CLI daemon args
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), daemonBin, extraArgs...)
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			if errors.Is(err, os.ErrProcessDone) {
+				return os.ErrProcessDone
+			}
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
+	return cmd
+}
+
+// limitedStderrBuffer caps captured startup stderr at limit bytes in a concurrency-safe
+// buffer so a long-lived daemon cannot cause unbounded memory growth.
+type limitedStderrBuffer struct {
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *limitedStderrBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.limit - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedStderrBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func daemonStop(ctx context.Context, args []string, stdout, stderr io.Writer) error {

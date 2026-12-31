@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
@@ -43,12 +44,81 @@ func DefaultGRPCServerOptions() []grpc.ServerOption {
 
 // Server wraps the gRPC server and enforces token authentication across all methods.
 type Server struct {
-	grpcServer *grpc.Server
-	tokens     *TokenStore
-	listener   net.Listener
-	mu         sync.Mutex
-	running    bool
-	stopped    bool
+	grpcServer      *grpc.Server
+	tokens          *TokenStore
+	activeListeners []*trackedListener
+	mu              sync.Mutex
+	running         bool
+	stopped         bool
+}
+
+type trackedListener struct {
+	net.Listener
+	mu     sync.Mutex
+	closed bool
+	conns  map[*trackedConn]struct{}
+}
+
+type trackedConn struct {
+	net.Conn
+	parent   *trackedListener
+	once     sync.Once
+	closeErr error
+}
+
+func newTrackedListener(l net.Listener) *trackedListener {
+	return &trackedListener{
+		Listener: l,
+		conns:    make(map[*trackedConn]struct{}),
+	}
+}
+
+func (tl *trackedListener) Accept() (net.Conn, error) {
+	c, err := tl.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	tc := &trackedConn{Conn: c, parent: tl}
+	tl.mu.Lock()
+	if tl.closed {
+		tl.mu.Unlock()
+		_ = c.Close()
+		return nil, net.ErrClosed
+	}
+	tl.conns[tc] = struct{}{}
+	tl.mu.Unlock()
+	return tc, nil
+}
+
+func (tl *trackedListener) remove(tc *trackedConn) {
+	tl.mu.Lock()
+	delete(tl.conns, tc)
+	tl.mu.Unlock()
+}
+
+func (tl *trackedListener) closeAllConns() {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	tl.closed = true
+	conns := make([]*trackedConn, 0, len(tl.conns))
+	for tc := range tl.conns {
+		conns = append(conns, tc)
+	}
+	tl.mu.Unlock()
+
+	for _, tc := range conns {
+		_ = tc.Close()
+	}
+}
+
+func (tc *trackedConn) Close() error {
+	tc.once.Do(func() {
+		tc.parent.remove(tc)
+		tc.closeErr = tc.Conn.Close()
+	})
+	return tc.closeErr
 }
 
 // NewServer initializes an IPC server with an integrated session token store.
@@ -136,21 +206,33 @@ func (s *Server) Serve(l net.Listener) error {
 		defer func() { _ = s.tokens.CleanupAdminSecretFile() }()
 	}
 
+	var tl *trackedListener
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
 		return grpc.ErrServerStopped
 	}
-	s.listener = l
+	if l != nil {
+		tl = newTrackedListener(l)
+		s.activeListeners = append(s.activeListeners, tl)
+	}
 	s.running = true
 	s.mu.Unlock()
 
-	err := grpcSrv.Serve(l)
+	serveListener := l
+	if tl != nil {
+		serveListener = tl
+	}
+	err := grpcSrv.Serve(serveListener)
 
 	s.mu.Lock()
+	stopped := s.stopped
 	s.running = false
 	s.mu.Unlock()
 
+	if stopped && errors.Is(err, net.ErrClosed) {
+		return nil
+	}
 	return err
 }
 
@@ -165,6 +247,17 @@ func (s *Server) GracefulStop() {
 	s.GracefulStopWithTimeout(5 * time.Second)
 }
 
+func (s *Server) closeAllTrackedListeners() {
+	s.mu.Lock()
+	listeners := s.activeListeners
+	s.activeListeners = nil
+	s.mu.Unlock()
+
+	for _, tl := range listeners {
+		tl.closeAllConns()
+	}
+}
+
 // GracefulStopWithTimeout gracefully stops the gRPC server, falling back to Stop() if timeout elapses.
 func (s *Server) GracefulStopWithTimeout(timeout time.Duration) {
 	s.mu.Lock()
@@ -175,13 +268,17 @@ func (s *Server) GracefulStopWithTimeout(timeout time.Duration) {
 
 	if grpcSrv != nil {
 		if timeout > 0 {
-			timer := time.AfterFunc(timeout, grpcSrv.Stop)
+			timer := time.AfterFunc(timeout, func() {
+				s.closeAllTrackedListeners()
+				grpcSrv.Stop()
+			})
 			grpcSrv.GracefulStop()
 			timer.Stop()
 		} else {
 			grpcSrv.GracefulStop()
 		}
 	}
+	s.closeAllTrackedListeners()
 	_ = s.tokens.CleanupAdminSecretFile()
 }
 
@@ -193,6 +290,7 @@ func (s *Server) Stop() {
 	grpcSrv := s.grpcServer
 	s.mu.Unlock()
 
+	s.closeAllTrackedListeners()
 	if grpcSrv != nil {
 		grpcSrv.Stop()
 	}

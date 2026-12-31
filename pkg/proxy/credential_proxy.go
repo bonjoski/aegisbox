@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -246,7 +247,6 @@ func IsLLMCredential(key string) bool {
 	return strings.HasSuffix(norm, "_API_KEY")
 }
 
-
 // Config specifies settings for the loopback credential proxy.
 type Config struct {
 	SessionID     string
@@ -288,7 +288,6 @@ func parseCustomHeaderSpec(spec string) (string, AuthStyle) {
 	}
 	return headerName, style
 }
-
 
 // CredentialProxy runs a local loopback HTTP server that receives sandbox requests,
 // authenticates them using an ephemeral session token, and forwards them upstream
@@ -628,7 +627,6 @@ func (p *CredentialProxy) authenticateRequest(r *http.Request) bool {
 	return false
 }
 
-
 func (p *CredentialProxy) lookupSecret(spec *ProviderSpec) string {
 	for _, ek := range spec.EnvKeys {
 		if val := p.secrets[ek]; val != "" {
@@ -776,12 +774,16 @@ func (p *CredentialProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const maxProxyRequestBodyBytes int64 = 32 << 20
+	if r.ContentLength > maxProxyRequestBodyBytes {
+		http.Error(w, `{"error":{"message":"Request Entity Too Large: request body exceeds 32 MiB limit","type":"invalid_request_error"}}`, http.StatusRequestEntityTooLarge)
+		return
+	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxProxyRequestBodyBytes)
 	}
 	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL.String(), r.Body)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, sanitizeUpstreamError(err, realSecret), http.StatusInternalServerError)
 		return
 	}
 
@@ -808,7 +810,6 @@ func (p *CredentialProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-
 	// Inject real credential
 	switch authStyle {
 	case AuthStyleBearer:
@@ -831,7 +832,12 @@ func (p *CredentialProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 4. Execute upstream request
 	resp, err := p.client.Do(outReq)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":{"message":"Upstream provider communication error: %v","type":"upstream_error"}}`, err), http.StatusBadGateway)
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, `{"error":{"message":"Request Entity Too Large: request body exceeds 32 MiB limit","type":"invalid_request_error"}}`, http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, fmt.Sprintf(`{"error":{"message":%s,"type":"upstream_error"}}`, strconv.Quote("Upstream provider communication error: "+sanitizeUpstreamError(err, realSecret))), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
@@ -866,4 +872,32 @@ func (p *CredentialProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+}
+
+// sanitizeUpstreamError redacts URL query parameters and literal secret values
+// from upstream or request-construction errors before returning them to callers.
+func sanitizeUpstreamError(err error, secrets ...string) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		redacted := *urlErr
+		if parsed, pErr := url.Parse(urlErr.URL); pErr == nil {
+			if parsed.RawQuery != "" {
+				parsed.RawQuery = "REDACTED"
+				redacted.URL = parsed.String()
+			}
+		} else if idx := strings.IndexByte(redacted.URL, '?'); idx >= 0 {
+			redacted.URL = redacted.URL[:idx] + "?REDACTED"
+		}
+		err = &redacted
+	}
+	msg := err.Error()
+	for _, s := range secrets {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, "[REDACTED]")
+		}
+	}
+	return msg
 }

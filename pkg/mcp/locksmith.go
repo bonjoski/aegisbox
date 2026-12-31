@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/policy"
+	"github.com/bonjoski/aegisbox/internal/policy"
 )
 
 const (
@@ -216,10 +216,39 @@ func (b *LocksmithBroker) RedeemOpaqueLease(ctx context.Context, leaseID, sessio
 		return nil, fmt.Errorf("%w: invalid daemon response: %v", ErrOpaqueLeaseDenied, err)
 	}
 
+	secretBytes, envVar, err := extractOpaqueLeasePayload(&resp)
+	if err != nil {
+		return nil, err
+	}
+
+	expiresAt := resp.ExpiresAt
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().Add(5 * time.Minute)
+	}
+	resolvedLeaseID := strings.TrimSpace(resp.LeaseID)
+	if resolvedLeaseID == "" {
+		resolvedLeaseID = leaseID
+	}
+
+	lease := &SecretLease{
+		LeaseID: resolvedLeaseID, Key: envVar, Value: secretBytes, ExpiresAt: expiresAt,
+	}
+
+	b.mu.Lock()
+	if prev, exists := b.activeLeases[leaseID]; exists {
+		prev.Scrub()
+	}
+	b.activeLeases[leaseID] = lease
+	b.mu.Unlock()
+
+	return lease, nil
+}
+
+func extractOpaqueLeasePayload(resp *redeemOpaqueLeaseResponse) ([]byte, string, error) {
 	status := strings.ToUpper(strings.TrimSpace(resp.Status))
 	if status == "CHALLENGE_REQUIRED" {
 		clear(resp.SecretValue)
-		return nil, fmt.Errorf("%w: %s", ErrBiometricDenied, strings.TrimSpace(resp.Error))
+		return nil, "", fmt.Errorf("%w: %s", ErrBiometricDenied, strings.TrimSpace(resp.Error))
 	}
 	if status != "GRANTED" && status != "OK" {
 		clear(resp.SecretValue)
@@ -230,7 +259,7 @@ func (b *LocksmithBroker) RedeemOpaqueLease(ctx context.Context, leaseID, sessio
 		if msg == "" {
 			msg = "lease rejected"
 		}
-		return nil, fmt.Errorf("%w: %s", ErrOpaqueLeaseDenied, msg)
+		return nil, "", fmt.Errorf("%w: %s", ErrOpaqueLeaseDenied, msg)
 	}
 
 	secretBytes := resp.SecretValue
@@ -242,13 +271,13 @@ func (b *LocksmithBroker) RedeemOpaqueLease(ctx context.Context, leaseID, sessio
 		if b64Payload != "" {
 			decoded, decErr := base64.StdEncoding.DecodeString(b64Payload)
 			if decErr != nil {
-				return nil, fmt.Errorf("%w: invalid base64 secret payload", ErrOpaqueLeaseDenied)
+				return nil, "", fmt.Errorf("%w: invalid base64 secret payload", ErrOpaqueLeaseDenied)
 			}
 			secretBytes = decoded
 		}
 	}
 	if len(secretBytes) == 0 {
-		return nil, fmt.Errorf("%w: empty secret payload returned", ErrOpaqueLeaseDenied)
+		return nil, "", fmt.Errorf("%w: empty secret payload returned", ErrOpaqueLeaseDenied)
 	}
 
 	envVar := strings.TrimSpace(resp.EnvVar)
@@ -261,34 +290,9 @@ func (b *LocksmithBroker) RedeemOpaqueLease(ctx context.Context, leaseID, sessio
 	if envVar == "" || !validEnvVarRe.MatchString(envVar) || policy.IsDangerousEnvVar(envVar) {
 		clear(secretBytes)
 		runtime.KeepAlive(secretBytes)
-		return nil, fmt.Errorf("%w: unsafe or missing target env_var %q", ErrOpaqueLeaseDenied, envVar)
+		return nil, "", fmt.Errorf("%w: unsafe or missing target env_var %q", ErrOpaqueLeaseDenied, envVar)
 	}
-
-	expiresAt := resp.ExpiresAt
-	if expiresAt.IsZero() {
-		expiresAt = time.Now().Add(5 * time.Minute)
-	}
-
-	resolvedLeaseID := strings.TrimSpace(resp.LeaseID)
-	if resolvedLeaseID == "" {
-		resolvedLeaseID = leaseID
-	}
-
-	lease := &SecretLease{
-		LeaseID:   resolvedLeaseID,
-		Key:       envVar,
-		Value:     secretBytes,
-		ExpiresAt: expiresAt,
-	}
-
-	b.mu.Lock()
-	if prev, exists := b.activeLeases[leaseID]; exists {
-		prev.Scrub()
-	}
-	b.activeLeases[leaseID] = lease
-	b.mu.Unlock()
-
-	return lease, nil
+	return secretBytes, envVar, nil
 }
 
 // CheckoutSecret provides backward compatibility for callers expecting CheckoutSecret,

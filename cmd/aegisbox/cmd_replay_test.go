@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/replay"
+	"github.com/bonjoski/aegisbox/internal/replay"
 )
 
 func TestExecuteReplay_BaselineCorpusPassesJSON(t *testing.T) {

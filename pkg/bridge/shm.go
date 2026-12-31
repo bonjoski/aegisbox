@@ -40,13 +40,13 @@ var (
 
 // RingHeader mirrors the memory layout of the 256-byte cache-line aligned shared header.
 type RingHeader struct {
-	Head     uint64    // Monotonic producer write cursor
-	_pad0    [56]byte  // Align to cache-line (64 bytes)
-	Tail     uint64    // Monotonic consumer read cursor
-	_pad1    [56]byte  // Align to cache-line (128 bytes)
-	Capacity uint32    // Total buffer capacity in bytes
-	Flags    uint32    // Status / teardown flags
-	_pad2    [56]byte  // Align to 256 bytes
+	Head     uint64   // Monotonic producer write cursor
+	Pad0     [56]byte // Align to cache-line (64 bytes)
+	Tail     uint64   // Monotonic consumer read cursor
+	Pad1     [56]byte // Align to cache-line (128 bytes)
+	Capacity uint32   // Total buffer capacity in bytes
+	Flags    uint32   // Status / teardown flags
+	Pad2     [56]byte // Align to 256 bytes
 }
 
 // SPSCSharedMemoryRing implements a lock-free Single-Producer Single-Consumer
@@ -144,7 +144,7 @@ func (r *SPSCSharedMemoryRing) payloadBase() []byte {
 // WritePayload writes an artifact slice into the shared arena using atomic pointer increments.
 // Returns the monotonic offset inside the stream.
 func (r *SPSCSharedMemoryRing) WritePayload(data []byte) (uint64, error) {
-	dataLen := uint32(len(data))
+	dataLen := uint32(len(data)) //nolint:gosec // G115: bounded integer conversion
 	if dataLen == 0 {
 		return 0, errors.New("shm: cannot write zero-length payload")
 	}
@@ -166,7 +166,7 @@ func (r *SPSCSharedMemoryRing) WritePayload(data []byte) (uint64, error) {
 	}
 
 	payload := r.payloadBase()
-	writeOffset := uint32(currentHead % uint64(r.payloadCap))
+	writeOffset := uint32(currentHead % uint64(r.payloadCap)) //nolint:gosec // G115: bounded integer conversion
 
 	// Check if record would wrap past the boundary
 	if writeOffset+alignedRecordLen > r.payloadCap {
@@ -204,7 +204,7 @@ func (r *SPSCSharedMemoryRing) ReadPayload() ([]byte, error) {
 	}
 
 	payload := r.payloadBase()
-	readOffset := uint32(currentTail % uint64(r.payloadCap))
+	readOffset := uint32(currentTail % uint64(r.payloadCap)) //nolint:gosec // G115: bounded integer conversion
 
 	// Read 4-byte length prefix
 	recordLen := binary.LittleEndian.Uint32(payload[readOffset : readOffset+4])

@@ -31,7 +31,7 @@ Use **Aegisbox Adversarial Range Testing** whenever you need to:
 
 ```mermaid
 flowchart TD
-    Runner["CLI / CI: 'aegisbox test range --scenario artex-machine-speed --strict'"] --> Engine["pkg/adversarial/range.go (Range Engine)"]
+    Runner["CLI / CI: 'aegisbox test range --scenario artex-machine-speed --strict'"] --> Engine["internal/adversarial/range.go (Range Engine)"]
     
     subgraph MicroVM ["Ephemeral Hardware MicroVM (Air-Gapped)"]
         Harness["SandboxHarness<br/>• Isolated ephemeral workspace<br/>• Planted host canary secrets<br/>• Local mock HTTP services"]

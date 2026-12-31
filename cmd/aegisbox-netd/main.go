@@ -6,6 +6,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -27,14 +28,25 @@ func defaultNetdSocketPath() string {
 }
 
 func main() {
-	socketPathFlag := flag.String("socket-path", defaultNetdSocketPath(), "Path to the root-owned privileged netd Unix socket or Windows pipe")
-	foregroundFlag := flag.Bool("foreground", false, "Run in foreground with verbose standard logging")
-	versionFlag := flag.Bool("version", false, "Print version and exit")
-	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := runNetd(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func runNetd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("aegisbox-netd", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	socketPathFlag := fs.String("socket-path", defaultNetdSocketPath(), "Path to the root-owned privileged netd Unix socket or Windows pipe")
+	foregroundFlag := fs.Bool("foreground", false, "Run in foreground with verbose standard logging")
+	versionFlag := fs.Bool("version", false, "Print version and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 
 	if *versionFlag {
-		fmt.Printf("aegisbox-netd %s (Privileged Network Helper)\n", version.Version)
-		os.Exit(0)
+		_, _ = fmt.Fprintf(stdout, "aegisbox-netd %s (Privileged Network Helper)\n", version.Version)
+		return 0
 	}
 
 	socketPath := *socketPathFlag
@@ -42,17 +54,16 @@ func main() {
 		log.Printf("[INFO] Initializing aegisbox-netd %s...", version.Version)
 	}
 
-	// 1. Initialize gRPC server with shared hardened limits
 	grpcServer := grpc.NewServer(ipc.DefaultGRPCServerOptions()...)
 	netdServer := NewNetdServer()
 	ipcv1.RegisterAegisboxNetdServiceServer(grpcServer, netdServer)
 
-	// 2. Bind secure listener
 	listener, err := ipc.ListenSecureIPC(socketPath)
 	if err != nil {
-		log.Fatalf("[FATAL] Failed to bind privileged listener on %s: %v", socketPath, err)
+		_, _ = fmt.Fprintf(stderr, "[FATAL] Failed to bind privileged listener on %s: %v\n", socketPath, err)
+		return 1
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	if *foregroundFlag {
 		log.Printf("[INFO] aegisbox-netd listening on %s", socketPath)
@@ -65,14 +76,10 @@ func main() {
 		}
 	}()
 
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	if err := waitForNetdSignalOrError(sigCtx, serverErr); err != nil {
-		stop()
-		log.Fatalf("[FATAL] Server runtime error: %v", err)
+	if err := waitForNetdSignalOrError(ctx, serverErr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "[FATAL] Server runtime error: %v\n", err)
+		return 1
 	}
-	stop()
 	if *foregroundFlag {
 		log.Printf("[INFO] Received shutdown signal, shutting down...")
 	}
@@ -87,6 +94,7 @@ func main() {
 	if *foregroundFlag {
 		log.Printf("[INFO] aegisbox-netd shutdown complete.")
 	}
+	return 0
 }
 
 func waitForNetdSignalOrError(ctx context.Context, serverErr <-chan error) error {

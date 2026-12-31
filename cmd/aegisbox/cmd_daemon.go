@@ -17,8 +17,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/ipc"
-	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -237,39 +237,8 @@ func executeDaemonLogs(args []string, stdout, stderr io.Writer) int {
 	}
 	useJSON := *asJSON || wantsJSONOutput(args, os.Getenv)
 	logPath := filepath.Join(homeDir, "aegisboxd.log")
-	if hfi, hErr := os.Lstat(homeDir); hErr != nil {
-		if errors.Is(hErr, os.ErrNotExist) {
-			if useJSON {
-				b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": false, "lines": []string{}}, "", "  ")
-				_, _ = fmt.Fprintln(stdout, string(b))
-				return 0
-			}
-			if !*quiet {
-				_, _ = fmt.Fprintf(stdout, "No daemon log found at %s\n", logPath)
-			}
-			return 0
-		}
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
-			Summary:        fmt.Sprintf("Failed inspecting daemon home %s: %v", homeDir, hErr),
-			RemediationCmd: "aegisbox doctor --json",
-			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked home/log paths fail-closed.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, useJSON, false)
-		return 2
-	} else if hfi.Mode()&os.ModeSymlink != 0 {
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
-			Summary:        fmt.Sprintf("Refused symlinked daemon home %s", homeDir),
-			RemediationCmd: "AEGISBOX_HOME=~/.aegisbox aegisbox daemon logs",
-			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, useJSON, false)
-		return 2
+	if code, done := checkDaemonLogHome(homeDir, logPath, stdout, stderr, useJSON, *quiet); done {
+		return code
 	}
 
 	homeRoot, rErr := os.OpenRoot(homeDir)
@@ -278,58 +247,16 @@ func executeDaemonLogs(args []string, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = homeRoot.Close() }()
 
-	fi, lErr := homeRoot.Lstat("aegisboxd.log")
-	if lErr != nil {
-		if errors.Is(lErr, os.ErrNotExist) {
-			if useJSON {
-				b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": false, "lines": []string{}}, "", "  ")
-				_, _ = fmt.Fprintln(stdout, string(b))
-				return 0
-			}
-			if !*quiet {
-				_, _ = fmt.Fprintf(stdout, "No daemon log found at %s\n", logPath)
-			}
-			return 0
-		}
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
-			Summary:        fmt.Sprintf("Failed inspecting daemon log %s: %v", logPath, lErr),
-			RemediationCmd: "aegisbox doctor --json",
-			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked log files fail-closed.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, useJSON, false)
-		return 2
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_UNSAFE_LOG_PATH",
-			Summary:        fmt.Sprintf("Refused unsafe non-regular/symlink daemon log %s", logPath),
-			RemediationCmd: fmt.Sprintf("rm -f %q", logPath),
-			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, useJSON, false)
-		return 2
+	raw, code, done := readDaemonLogFromRoot(homeRoot, logPath, stdout, stderr, useJSON, *quiet)
+	if done {
+		return code
 	}
 
-	f, oErr := homeRoot.Open("aegisboxd.log")
-	if oErr != nil {
-		return 2
-	}
-	defer f.Close()
-	if openedFI, fErr := f.Stat(); fErr != nil || !openedFI.Mode().IsRegular() {
-		return 2
-	}
-	raw, _ := io.ReadAll(io.LimitReader(f, 512*1024))
 	allLines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
 	if len(allLines) == 1 && allLines[0] == "" {
 		allLines = nil
 	}
-	n := *linesCount
-	if n > 0 && len(allLines) > n {
+	if n := *linesCount; n > 0 && len(allLines) > n {
 		allLines = allLines[len(allLines)-n:]
 	}
 	if useJSON {
@@ -344,6 +271,84 @@ func executeDaemonLogs(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+func checkDaemonLogHome(homeDir, logPath string, stdout, stderr io.Writer, useJSON, quiet bool) (int, bool) {
+	hfi, hErr := os.Lstat(homeDir)
+	if hErr != nil {
+		if errors.Is(hErr, os.ErrNotExist) {
+			renderMissingDaemonLog(logPath, stdout, useJSON, quiet)
+			return 0, true
+		}
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Failed inspecting daemon home %s: %v", homeDir, hErr),
+			RemediationCmd: "aegisbox doctor --json",
+			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked home/log paths fail-closed.", ExitCode: 2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2, true
+	}
+	if hfi.Mode()&os.ModeSymlink != 0 {
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Refused symlinked daemon home %s", homeDir),
+			RemediationCmd: "AEGISBOX_HOME=~/.aegisbox aegisbox daemon logs",
+			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.", ExitCode: 2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return 2, true
+	}
+	return 0, false
+}
+
+func readDaemonLogFromRoot(homeRoot *os.Root, logPath string, stdout, stderr io.Writer, useJSON, quiet bool) ([]byte, int, bool) {
+	fi, lErr := homeRoot.Lstat("aegisboxd.log")
+	if lErr != nil {
+		if errors.Is(lErr, os.ErrNotExist) {
+			renderMissingDaemonLog(logPath, stdout, useJSON, quiet)
+			return nil, 0, true
+		}
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Failed inspecting daemon log %s: %v", logPath, lErr),
+			RemediationCmd: "aegisbox doctor --json",
+			WhyOneLiner:    "Aegisbox refuses inaccessible or symlinked log files fail-closed.", ExitCode: 2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return nil, 2, true
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_UNSAFE_LOG_PATH",
+			Summary:        fmt.Sprintf("Refused unsafe non-regular/symlink daemon log %s", logPath),
+			RemediationCmd: fmt.Sprintf("rm -f %q", logPath),
+			WhyOneLiner:    "Aegisbox refuses symlinks on control and log files fail-closed.", ExitCode: 2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return nil, 2, true
+	}
+	f, oErr := homeRoot.Open("aegisboxd.log")
+	if oErr != nil {
+		return nil, 2, true
+	}
+	defer func() { _ = f.Close() }()
+	if openedFI, fErr := f.Stat(); fErr != nil || !openedFI.Mode().IsRegular() {
+		return nil, 2, true
+	}
+	raw, _ := io.ReadAll(io.LimitReader(f, 512*1024))
+	return raw, 0, false
+}
+
+func renderMissingDaemonLog(logPath string, stdout io.Writer, useJSON, quiet bool) {
+	if useJSON {
+		b, _ := json.MarshalIndent(map[string]any{"log_path": logPath, "exists": false, "lines": []string{}}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+		return
+	}
+	if !quiet {
+		_, _ = fmt.Fprintf(stdout, "No daemon log found at %s\n", logPath)
+	}
 }
 
 func daemonStart(ctx context.Context, extraArgs []string) error {

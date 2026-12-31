@@ -61,30 +61,10 @@ func runApprove(ctx context.Context, args []string) error {
 
 	var interceptID string
 	if *lastFlag {
-		resp, err := client.ListPendingApprovals(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to fetch pending approvals: %w", err)
-		}
-
-		if len(resp.Approvals) == 0 {
-			if *asJSON {
-				fmt.Println(`{"pending":0,"approvals":[]}`)
-				return nil
-			}
-			if !*quiet {
-				fmt.Println("No pending approval requests found.")
-			}
-			return nil
-		}
-
-		sort.Slice(resp.Approvals, func(i, j int) bool {
-			return resp.Approvals[i].TimestampNs > resp.Approvals[j].TimestampNs
-		})
-
-		interceptID = resp.Approvals[0].InterceptId
-		if !*asJSON && !*quiet {
-			fmt.Printf("Selected latest intercept %s (tool: %s, severity: %s)\n",
-				interceptID, resp.Approvals[0].ToolName, resp.Approvals[0].Severity)
+		var done bool
+		interceptID, done, err = selectLatestPendingIntercept(ctx, client, *asJSON, *quiet)
+		if err != nil || done {
+			return err
 		}
 	} else if fs.NArg() > 0 {
 		interceptID = fs.Arg(0)
@@ -96,29 +76,51 @@ func runApprove(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to submit approval decision: %w", err)
 	}
-
 	if !submitResp.Acknowledged {
 		return fmt.Errorf("decision rejected: %s", submitResp.ErrorMessage)
 	}
+	renderApproveResult(interceptID, decision, *scopeFlag, *denyFlag, *asJSON, *quiet)
+	return nil
+}
 
-	if *asJSON {
+func selectLatestPendingIntercept(ctx context.Context, client *ipc.Client, asJSON, quiet bool) (string, bool, error) {
+	resp, err := client.ListPendingApprovals(ctx)
+	if err != nil {
+		return "", true, fmt.Errorf("failed to fetch pending approvals: %w", err)
+	}
+	if len(resp.Approvals) == 0 {
+		if asJSON {
+			fmt.Println(`{"pending":0,"approvals":[]}`)
+		} else if !quiet {
+			fmt.Println("No pending approval requests found.")
+		}
+		return "", true, nil
+	}
+	sort.Slice(resp.Approvals, func(i, j int) bool {
+		return resp.Approvals[i].TimestampNs > resp.Approvals[j].TimestampNs
+	})
+	id := resp.Approvals[0].InterceptId
+	if !asJSON && !quiet {
+		fmt.Printf("Selected latest intercept %s (tool: %s, severity: %s)\n", id, resp.Approvals[0].ToolName, resp.Approvals[0].Severity)
+	}
+	return id, false, nil
+}
+
+func renderApproveResult(interceptID, decision, scope string, deny, asJSON, quiet bool) {
+	if asJSON {
 		b, _ := json.MarshalIndent(map[string]any{
-			"intercept_id": interceptID,
-			"decision":     decision,
-			"scope":        *scopeFlag,
-			"acknowledged": true,
+			"intercept_id": interceptID, "decision": decision, "scope": scope, "acknowledged": true,
 		}, "", "  ")
 		fmt.Println(string(b))
-		return nil
+		return
 	}
-	if !*quiet {
+	if !quiet {
 		actionStr := "Approved"
-		if *denyFlag {
+		if deny {
 			actionStr = "Denied"
 		}
-		fmt.Printf("✓ Successfully %s intercept %s [Scope: %s]\n", actionStr, interceptID, *scopeFlag)
+		fmt.Printf("✓ Successfully %s intercept %s [Scope: %s]\n", actionStr, interceptID, scope)
 	}
-	return nil
 }
 
 func listPendingApprovals(ctx context.Context, client *ipc.Client, asJSON, quiet bool) error {

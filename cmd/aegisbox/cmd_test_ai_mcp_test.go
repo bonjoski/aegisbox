@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/aisafety"
+	"github.com/bonjoski/aegisbox/internal/aisafety"
 )
 
 func TestCmdTestAISafety_MCPLoopbackProbesFlagAndCategory(t *testing.T) {

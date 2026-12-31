@@ -13,8 +13,8 @@ func TestCheckTIOCSTI_NonTerminalFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp file: %v", err)
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = tmp.Close() }()
 
 	err = CheckTIOCSTI(tmp)
 	if err == nil {
@@ -37,8 +37,8 @@ func TestIsTerminal_RegularFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp file: %v", err)
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = tmp.Close() }()
 
 	d := NewDetector()
 	if d.IsTerminal(tmp) {

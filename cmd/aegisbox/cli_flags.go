@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/ipc"
-	"github.com/bonjoski/aegisbox/pkg/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -38,21 +38,6 @@ func exitHelp() error {
 
 func exitWithCode(code int, msg string, rendered bool) error {
 	return &cliExitError{code: code, msg: msg, rendered: rendered}
-}
-
-func handleSubcommandErr(err error) {
-	if err == nil {
-		return
-	}
-	var ce *cliExitError
-	if errors.As(err, &ce) {
-		if !ce.rendered && ce.msg != "" {
-			fmt.Fprintf(os.Stderr, "Error: %s\n", ce.msg)
-		}
-		os.Exit(ce.code)
-	}
-	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-	os.Exit(1)
 }
 
 func hasPOSIXHelpFlag(args []string) bool {
@@ -180,6 +165,10 @@ func aegisboxHomeDir() (string, error) {
 }
 
 func runVersion(args []string, stdout, stderr io.Writer) int {
+	return runVersionContext(context.Background(), args, stdout, stderr)
+}
+
+func runVersionContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Emit version and daemon provenance as JSON")
 	quiet := fs.Bool("quiet", false, "Print bare semantic version only")
@@ -191,7 +180,7 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 	daemonVer := ""
 	if sockPath, err := ipc.DefaultSocketPath(); err == nil {
 		if fi, sErr := os.Lstat(sockPath); sErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode()&os.ModeSocket != 0 {
-			dialCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			dialCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 			if client, dErr := ipc.NewClient(dialCtx, sockPath); dErr == nil {
 				if authResp, aErr := client.Authenticate(dialCtx, version.Version); aErr == nil {
 					daemonVer = authResp.DaemonVersion

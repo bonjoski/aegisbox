@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/verify"
+	"github.com/bonjoski/aegisbox/internal/verify"
 )
 
 func runVerify(ctx context.Context, args []string) error {

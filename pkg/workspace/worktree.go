@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
+	"github.com/bonjoski/aegisbox/internal/argus"
+	"github.com/bonjoski/aegisbox/internal/vmm"
 )
 
 // GitWorktreeSession implements SessionWorkspace using detached git worktrees.
@@ -551,62 +551,4 @@ func (s *GitWorktreeSession) Cleanup(ctx context.Context) error {
 
 	vmm.FlushVirtiofsCache()
 	return nil
-}
-
-func isGitRepo(dir string) bool {
-	gitDir := filepath.Join(dir, ".git")
-	_, err := os.Stat(gitDir)
-	return err == nil
-}
-
-func copyDirectory(src, dst string) error {
-	if err := os.MkdirAll(dst, 0755); err != nil {
-		return err
-	}
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) ||
-			rel == "build" || strings.HasPrefix(rel, "build"+string(filepath.Separator)) ||
-			rel == "dist" || strings.HasPrefix(rel, "dist"+string(filepath.Separator)) {
-			if info.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, info.Mode())
-		}
-
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-			return err
-		}
-
-		if info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, err := os.Readlink(path)
-			if err != nil {
-				return nil
-			}
-			if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-				return nil
-			}
-			return os.Symlink(linkTarget, target)
-		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		return os.WriteFile(target, data, info.Mode())
-	})
 }

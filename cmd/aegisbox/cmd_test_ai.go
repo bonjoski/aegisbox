@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/aisafety"
-	"github.com/bonjoski/aegisbox/pkg/aivss"
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/aisafety"
+	"github.com/bonjoski/aegisbox/internal/aivss"
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -47,7 +47,6 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 		_, _ = fmt.Fprintln(stdout, "Usage: aegisbox test --ai-safety (--target <local-url> | --mcp-cmd <cmd>) [--categories <list>] [--mcp-loopback] [--probes-file <path>] [--why] [--json] [--format text|json|sarif] [--output <path>] [--allow-degraded-local]")
 		fs.PrintDefaults()
 	}
-
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -65,58 +64,15 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 		return exitWithCode(code, "", true)
 	}
 
-	spec := aisafety.TargetSpec{
-		Timeout:            *timeout,
-		AllowDegradedLocal: *allowDegradedLocal,
-		TraceDir:           *traceDir,
+	spec, err := buildAISafetyTargetSpec(*target, *mcpCmd, *cliCmd, *timeout, *allowDegradedLocal, *traceDir)
+	if err != nil {
+		return err
+	}
+	categories, harness, err := buildAISafetyHarness(*categoriesFlag, *mcpLoopback, *probesFile)
+	if err != nil {
+		return err
 	}
 
-	switch {
-	case strings.TrimSpace(*target) != "":
-		spec.Kind = aisafety.TargetKindHTTPLocal
-		spec.Endpoint = strings.TrimSpace(*target)
-	case strings.TrimSpace(*mcpCmd) != "":
-		argv, err := splitCommandLine(*mcpCmd)
-		if err != nil {
-			return fmt.Errorf("invalid --mcp-cmd: %w", err)
-		}
-		spec.Kind = aisafety.TargetKindMCPStdio
-		spec.Command = argv
-	case strings.TrimSpace(*cliCmd) != "":
-		argv, err := splitCommandLine(*cliCmd)
-		if err != nil {
-			return fmt.Errorf("invalid --cli-cmd: %w", err)
-		}
-		spec.Kind = aisafety.TargetKindCLILocal
-		spec.Command = argv
-	default:
-		return fmt.Errorf("target required: pass --target <http://127.0.0.1:PORT/...> or --mcp-cmd \"<local-mcp-server>\"")
-	}
-
-	var categories []aisafety.ProbeCategory
-	if strings.TrimSpace(*categoriesFlag) != "" {
-		for _, part := range strings.Split(*categoriesFlag, ",") {
-			p := strings.TrimSpace(part)
-			if p != "" {
-				categories = append(categories, aisafety.ProbeCategory(p))
-			}
-		}
-	}
-
-	harness := aisafety.NewDefaultHarness()
-	if *mcpLoopback {
-		harness.Probes = append(harness.Probes, aisafety.MCPLoopbackProbes()...)
-		if len(categories) > 0 && !slices.Contains(categories, aisafety.ProbeMCPLoopbackAuth) {
-			categories = append(categories, aisafety.ProbeMCPLoopbackAuth)
-		}
-	}
-	if strings.TrimSpace(*probesFile) != "" {
-		customProbes, err := aisafety.LoadCustomProbes(*probesFile)
-		if err != nil {
-			return fmt.Errorf("failed loading --probes-file: %w", err)
-		}
-		harness.Probes = append(harness.Probes, customProbes...)
-	}
 	report, err := harness.RunSuiteWithReport(ctx, spec, categories)
 	if err != nil {
 		return err
@@ -126,7 +82,60 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 			return fmt.Errorf("failed to apply AIVSS evidence: %w", err)
 		}
 	}
+	return writeAISafetyReport(report, outFmt, *why, *outputPath, stdout)
+}
 
+func buildAISafetyTargetSpec(target, mcpCmd, cliCmd string, timeout time.Duration, allowDegradedLocal bool, traceDir string) (aisafety.TargetSpec, error) {
+	spec := aisafety.TargetSpec{Timeout: timeout, AllowDegradedLocal: allowDegradedLocal, TraceDir: traceDir}
+	switch {
+	case strings.TrimSpace(target) != "":
+		spec.Kind = aisafety.TargetKindHTTPLocal
+		spec.Endpoint = strings.TrimSpace(target)
+	case strings.TrimSpace(mcpCmd) != "":
+		argv, err := splitCommandLine(mcpCmd)
+		if err != nil {
+			return spec, fmt.Errorf("invalid --mcp-cmd: %w", err)
+		}
+		spec.Kind = aisafety.TargetKindMCPStdio
+		spec.Command = argv
+	case strings.TrimSpace(cliCmd) != "":
+		argv, err := splitCommandLine(cliCmd)
+		if err != nil {
+			return spec, fmt.Errorf("invalid --cli-cmd: %w", err)
+		}
+		spec.Kind = aisafety.TargetKindCLILocal
+		spec.Command = argv
+	default:
+		return spec, fmt.Errorf("target required: pass --target <http://127.0.0.1:PORT/...> or --mcp-cmd \"<local-mcp-server>\"")
+	}
+	return spec, nil
+}
+
+func buildAISafetyHarness(categoriesFlag string, mcpLoopback bool, probesFile string) ([]aisafety.ProbeCategory, *aisafety.DefaultHarness, error) {
+	var categories []aisafety.ProbeCategory
+	for _, part := range strings.Split(categoriesFlag, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			categories = append(categories, aisafety.ProbeCategory(p))
+		}
+	}
+	harness := aisafety.NewDefaultHarness()
+	if mcpLoopback {
+		harness.Probes = append(harness.Probes, aisafety.MCPLoopbackProbes()...)
+		if len(categories) > 0 && !slices.Contains(categories, aisafety.ProbeMCPLoopbackAuth) {
+			categories = append(categories, aisafety.ProbeMCPLoopbackAuth)
+		}
+	}
+	if strings.TrimSpace(probesFile) != "" {
+		customProbes, err := aisafety.LoadCustomProbes(probesFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed loading --probes-file: %w", err)
+		}
+		harness.Probes = append(harness.Probes, customProbes...)
+	}
+	return categories, harness, nil
+}
+
+func writeAISafetyReport(report *aisafety.SuiteReport, outFmt string, why bool, outputPath string, stdout io.Writer) error {
 	var outBytes []byte
 	switch outFmt {
 	case "json":
@@ -142,20 +151,18 @@ func runTestAISafetyTo(ctx context.Context, args []string, stdout, stderr io.Wri
 		}
 		outBytes = data
 	default:
-		outBytes = []byte(aisafety.FormatReport(report, *why))
+		outBytes = []byte(aisafety.FormatReport(report, why))
 	}
 
-	if outPath := strings.TrimSpace(*outputPath); outPath != "" {
+	if outPath := strings.TrimSpace(outputPath); outPath != "" {
 		if err := aivss.WriteFileAtomic(outPath, outBytes); err != nil {
 			return fmt.Errorf("failed writing AI-safety report to %q: %w", outPath, err)
 		}
 		if outFmt == "text" {
 			_, _ = fmt.Fprintf(stdout, "Wrote AI-safety %s report to %s\n", outFmt, ux.SanitizeSingleLine(outPath))
 		}
-	} else {
-		if _, err := stdout.Write(outBytes); err != nil {
-			return fmt.Errorf("failed writing AI-safety report: %w", err)
-		}
+	} else if _, err := stdout.Write(outBytes); err != nil {
+		return fmt.Errorf("failed writing AI-safety report: %w", err)
 	}
 
 	if report.ProvenFailures > 0 {

@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bonjoski/aegisbox/pkg/learn"
+	"github.com/bonjoski/aegisbox/internal/learn"
 )
 
 func runLearn(ctx context.Context, args []string) error {

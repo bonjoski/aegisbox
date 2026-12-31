@@ -26,8 +26,8 @@ func (m *mockDaemonServer) Handshake(ctx context.Context, req *ipcv1.HandshakeRe
 		return nil, err
 	}
 	return &ipcv1.HandshakeResponse{
-		SessionToken:       token,
-		DaemonVersion:      "v1.0.0-test",
+		SessionToken:      token,
+		DaemonVersion:     "v1.0.0-test",
 		SupportedFeatures: []string{"microvm", "mcp-cel", "spiffe"},
 	}, nil
 }

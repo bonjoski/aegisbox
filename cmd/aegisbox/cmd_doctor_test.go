@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/ux"
 )
 
 func readyDarwinProbes() doctorProbes {

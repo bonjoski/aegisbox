@@ -102,7 +102,7 @@ Enterprise administrators can enforce non-negotiable security postures across fl
 
 ### Week 18: Enterprise Fleet Lockdown & Policy Enforcement
 * **Tasks:**
-  1. Implement `pkg/policy/enterprise.go`:
+  1. Implement `internal/policy/enterprise.go`:
      - **Adversarial Policy Precedence Hierarchy:**
        Enforce non-overridable hierarchical policy resolution:
        - **Tier 1 (Immutable Machine MDM / GPO):** `/Library/Managed Preferences` (macOS), `HKLM\SOFTWARE\Policies\Aegisbox` (Windows), `/etc/aegisbox/policy.json` (Linux).

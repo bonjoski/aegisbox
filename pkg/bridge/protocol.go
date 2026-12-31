@@ -67,7 +67,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 func SignalToPayload(sig os.Signal) (uint32, error) {
 	switch s := sig.(type) {
 	case syscall.Signal:
-		return uint32(s), nil
+		return uint32(s), nil //nolint:gosec // G115: bounded integer conversion
 	default:
 		return 0, fmt.Errorf("unsupported signal type: %T", sig)
 	}
@@ -80,12 +80,12 @@ func PayloadToSignal(payload uint32) syscall.Signal {
 
 // ExitCodeToPayload safely encodes an integer exit code (including negative) to uint32.
 func ExitCodeToPayload(exitCode int) uint32 {
-	return uint32(int32(exitCode))
+	return uint32(int32(exitCode)) //nolint:gosec // G115: bounded integer conversion
 }
 
 // PayloadToExitCode decodes a uint32 payload into an integer exit code.
 func PayloadToExitCode(payload uint32) int {
-	return int(int32(payload))
+	return int(int32(payload)) //nolint:gosec // G115: bounded integer conversion
 }
 
 // MsgTypeName returns a human-readable representation of a message type.

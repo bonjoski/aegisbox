@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bonjoski/aegisbox/pkg/replay"
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/replay"
+	"github.com/bonjoski/aegisbox/internal/ux"
 )
 
 func runReplay(ctx context.Context, args []string) int {
@@ -47,77 +47,16 @@ func executeReplay(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 2
 	}
 
-	var pol *replay.AirlockPolicy
-	if strings.TrimSpace(*policyPath) != "" {
-		loaded, err := replay.LoadPolicy(*policyPath)
-		if err != nil {
-			ffe := &ux.FixForwardError{
-				Tool:           "aegisbox",
-				Code:           "AEGISBOX_REPLAY_POLICY_ERROR",
-				Summary:        fmt.Sprintf("Failed to load replay policy: %v", err),
-				RemediationCmd: "aegisbox replay --corpus ./testdata/replay --policy ./airlock.yaml",
-				WhyOneLiner:    "Replay loads candidate policies strictly via os.OpenRoot with unknown-field rejection.",
-				DeepWhy:        "Verify the policy file exists, is not a symlink, is <= 1 MiB, and contains only valid Airlock YAML/JSON fields.",
-				ExitCode:       2,
-			}
-			_ = ffe.Render(stderr, *asJSON, *showWhy)
-			return 2
-		}
-		pol = loaded
-	} else {
-		pol = replay.DefaultPolicy()
-	}
-
-	fixtures, err := replay.LoadCorpus(*corpusPath)
-	if err != nil {
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_REPLAY_CORPUS_ERROR",
-			Summary:        fmt.Sprintf("Failed to load replay corpus: %v", err),
-			RemediationCmd: "aegisbox replay --corpus ./testdata/replay --json",
-			WhyOneLiner:    "Replay enforces os.OpenRoot (O_NOFOLLOW), 16 MiB file cap, 64 KiB line cap, and strict fixture schemas.",
-			DeepWhy:        "Every .replay.jsonl line must specify a unique id, known kind (airlock_exec, airlock_egress, mcp_tool, context_eval), and valid expect verdict.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, *asJSON, *showWhy)
-		return 2
-	}
-
-	// Resolve 3-state optional external context evaluator before launching workers.
-	extEval, err := replay.ResolveExternalEvaluator(replay.ExternalEvaluatorConfig{
-		Binary:         *ctxEvalBin,
-		ExpectedSHA512: *ctxEvalSHA,
-		Required:       *requireCtxEval,
-	})
-	if err != nil {
-		exitCode := 2
-		if errors.Is(err, replay.ErrEvaluatorUnavailable) {
-			exitCode = replay.ExitCodeEvaluatorUnavailable
-		}
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_REPLAY_EVALUATOR_UNAVAILABLE",
-			Summary:        err.Error(),
-			RemediationCmd: "aegisbox replay --corpus ./testdata/replay --context-evaluator <binary>",
-			WhyOneLiner:    "Required external context evaluators fail closed (exit 126) when missing, world-writable, or failing SHA-512 verification.",
-			DeepWhy:        "Install and pin your local context evaluator binary, or omit --require-context-evaluator to skip context_eval fixtures cleanly.",
-			ExitCode:       exitCode,
-		}
-		_ = ffe.Render(stderr, *asJSON, *showWhy)
-		return exitCode
+	pol, fixtures, extEval, code := loadReplayInputs(*policyPath, *corpusPath, *ctxEvalBin, *ctxEvalSHA, *requireCtxEval, *asJSON, *showWhy, stderr)
+	if code != 0 {
+		return code
 	}
 
 	var ctxEval replay.ContextEvaluator
 	if extEval != nil {
 		ctxEval = extEval
 	}
-
-	summary := replay.Run(ctx, fixtures, replay.RunOptions{
-		Policy:           pol,
-		ContextEvaluator: ctxEval,
-		Workers:          *workers,
-	})
-
+	summary := replay.Run(ctx, fixtures, replay.RunOptions{Policy: pol, ContextEvaluator: ctxEval, Workers: *workers})
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
@@ -129,8 +68,7 @@ func executeReplay(ctx context.Context, args []string, stdout, stderr io.Writer)
 	if summary.HasFailures() {
 		if !*asJSON {
 			ffe := &ux.FixForwardError{
-				Tool:           "aegisbox",
-				Code:           "AEGISBOX_REPLAY_REGRESSION",
+				Tool: "aegisbox", Code: "AEGISBOX_REPLAY_REGRESSION",
 				Summary:        fmt.Sprintf("Policy replay failed: %d security regressions, %d workflow breaks, %d rule mismatches, %d errors", summary.SecurityRegress, summary.WorkflowBreak, summary.RuleMismatches, summary.ErrorCount),
 				RemediationCmd: "aegisbox replay --corpus ./testdata/replay --json",
 				WhyOneLiner:    "Every attack fixture (expect: DENY/QUARANTINE) and developer baseline (expect: ALLOW) must pass without evaluator errors.",
@@ -142,6 +80,61 @@ func executeReplay(ctx context.Context, args []string, stdout, stderr io.Writer)
 		return 1
 	}
 	return 0
+}
+
+func loadReplayInputs(policyPath, corpusPath, ctxEvalBin, ctxEvalSHA string, requireCtxEval, asJSON, showWhy bool, stderr io.Writer) (*replay.AirlockPolicy, []replay.ReplayFixture, *replay.ExternalContextEvaluator, int) {
+	pol := replay.DefaultPolicy()
+	if strings.TrimSpace(policyPath) != "" {
+		loaded, err := replay.LoadPolicy(policyPath)
+		if err != nil {
+			ffe := &ux.FixForwardError{
+				Tool: "aegisbox", Code: "AEGISBOX_REPLAY_POLICY_ERROR",
+				Summary:        fmt.Sprintf("Failed to load replay policy: %v", err),
+				RemediationCmd: "aegisbox replay --corpus ./testdata/replay --policy ./airlock.yaml",
+				WhyOneLiner:    "Replay loads candidate policies strictly via os.OpenRoot with unknown-field rejection.",
+				DeepWhy:        "Verify the policy file exists, is not a symlink, is <= 1 MiB, and contains only valid Airlock YAML/JSON fields.",
+				ExitCode:       2,
+			}
+			_ = ffe.Render(stderr, asJSON, showWhy)
+			return nil, nil, nil, 2
+		}
+		pol = loaded
+	}
+
+	fixtures, err := replay.LoadCorpus(corpusPath)
+	if err != nil {
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_REPLAY_CORPUS_ERROR",
+			Summary:        fmt.Sprintf("Failed to load replay corpus: %v", err),
+			RemediationCmd: "aegisbox replay --corpus ./testdata/replay --json",
+			WhyOneLiner:    "Replay enforces os.OpenRoot (O_NOFOLLOW), 16 MiB file cap, 64 KiB line cap, and strict fixture schemas.",
+			DeepWhy:        "Every .replay.jsonl line must specify a unique id, known kind (airlock_exec, airlock_egress, mcp_tool, context_eval), and valid expect verdict.",
+			ExitCode:       2,
+		}
+		_ = ffe.Render(stderr, asJSON, showWhy)
+		return nil, nil, nil, 2
+	}
+
+	extEval, err := replay.ResolveExternalEvaluator(replay.ExternalEvaluatorConfig{
+		Binary: ctxEvalBin, ExpectedSHA512: ctxEvalSHA, Required: requireCtxEval,
+	})
+	if err != nil {
+		exitCode := 2
+		if errors.Is(err, replay.ErrEvaluatorUnavailable) {
+			exitCode = replay.ExitCodeEvaluatorUnavailable
+		}
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_REPLAY_EVALUATOR_UNAVAILABLE",
+			Summary:        err.Error(),
+			RemediationCmd: "aegisbox replay --corpus ./testdata/replay --context-evaluator <binary>",
+			WhyOneLiner:    "Required external context evaluators fail closed (exit 126) when missing, world-writable, or failing SHA-512 verification.",
+			DeepWhy:        "Install and pin your local context evaluator binary, or omit --require-context-evaluator to skip context_eval fixtures cleanly.",
+			ExitCode:       exitCode,
+		}
+		_ = ffe.Render(stderr, asJSON, showWhy)
+		return nil, nil, nil, exitCode
+	}
+	return pol, fixtures, extEval, 0
 }
 
 func executeReplayFreeze(args []string, stdout, stderr io.Writer) int {

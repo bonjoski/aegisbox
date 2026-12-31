@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/aivss"
+	"github.com/bonjoski/aegisbox/internal/aivss"
 )
 
 func cliTestReceiptAndTrustStore(t *testing.T, dir, receiptID, sessionID, tool, metric, val, subj string, issuedAt time.Time, useEd25519 bool) (receiptDir, trustStorePath string) {

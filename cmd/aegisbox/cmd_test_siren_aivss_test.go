@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/aisafety"
-	"github.com/bonjoski/aegisbox/pkg/aivss"
-	"github.com/bonjoski/aegisbox/pkg/benchmark"
+	"github.com/bonjoski/aegisbox/internal/aisafety"
+	"github.com/bonjoski/aegisbox/internal/aivss"
+	"github.com/bonjoski/aegisbox/internal/benchmark"
 )
 
 func TestCmdTestAISafety_AIVSSJSONAndSARIFAtomicOutput(t *testing.T) {

@@ -31,7 +31,6 @@ func TestWorkspaceShadow_MaskingAndDiff(t *testing.T) {
 	}
 	defer os.RemoveAll(sessionsDir)
 
-
 	mgr, err := workspace.NewWorkspaceManager(sessionsDir)
 	if err != nil {
 		t.Fatalf("failed to create workspace manager: %v", err)

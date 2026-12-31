@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bonjoski/aegisbox/internal/vmm"
 	"github.com/bonjoski/aegisbox/pkg/mcp"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
 )
 
 type mockLocksmithDaemon struct {

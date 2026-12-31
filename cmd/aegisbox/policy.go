@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/bonjoski/aegisbox/pkg/epvp"
+	"github.com/bonjoski/aegisbox/internal/epvp"
 )
 
 func runPolicy(args []string) int {

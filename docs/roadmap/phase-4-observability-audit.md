@@ -4,7 +4,7 @@
 **Status:** Completed & Verified (Exit Gate Passed)  
 **Owner:** Observability & Frontend Performance Engineering  
 **Dependencies:** Phase 3 (Tauri Desktop Core)  
-**Target Repositories/Packages:** `desktop/src/`, `pkg/telemetry`, `pkg/audit`
+**Target Repositories/Packages:** `desktop/src/`, `internal/telemetry`, `internal/audit`
 
 ---
 
@@ -83,14 +83,14 @@ aegisbox/
 
 ### Week 13: Host Telemetry Collector & High-Throughput Streamer
 * **Tasks:**
-  1. Implement `pkg/telemetry/collector.go`:
+  1. Implement `internal/telemetry/collector.go`:
      - Collect per-microVM stats: CPU percentage, private RSS, active socket count, and Virtio-FS I/O ops.
      - Intercept package manager egress endpoints and resolve remote IP to domain name.
   2. **Adversarial Log Flooding Defense & Priority Multiplexing:**
      - Split host telemetry into two isolated channels:
        - **Priority Control Channel:** Intercept events, canary tripwire alerts, and policy decisions are delivered immediately via high-priority queues with zero drop.
        - **Console Stream Channel:** Standard stdout/stderr logs run over a bounded token bucket. If a rogue workload generates >20,000 lines/sec (`yes` loop), backpressure engages at the vsock boundary, dropping excess debug lines to prevent UI starvation.
-  3. Implement `pkg/telemetry/ringbuffer.go`:
+  3. Implement `internal/telemetry/ringbuffer.go`:
      - Lockless ring buffer on host to prevent blocking microVM execution when UI is paused or backgrounded.
   4. Wire Tauri v2 `Channel` in `desktop/src-tauri/src/commands/telemetry.rs`:
      - Push structured frames to frontend over Tauri channel.
@@ -125,7 +125,7 @@ aegisbox/
 
 ### Week 16: Cryptographic Audit Export & Forensic Packaging
 * **Tasks:**
-  1. Implement `pkg/audit/signer.go`:
+  1. Implement `internal/audit/signer.go`:
      - **Hardware-Backed Key Protection:**
        - Generate Ed25519 signing keypair backed by native hardware keystores:
          - macOS: Secure Enclave / Apple Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).

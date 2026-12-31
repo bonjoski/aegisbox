@@ -29,13 +29,13 @@ func TestAttestation_HashFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create temp file: %v", err)
 	}
-	defer os.Remove(tempFile.Name())
+	defer func() { _ = os.Remove(tempFile.Name()) }()
 
 	content := "aegisbox client attestation payload"
-	if _, err := tempFile.WriteString(content); err != nil {
+	if _, err = tempFile.WriteString(content); err != nil {
 		t.Fatalf("failed to write content: %v", err)
 	}
-	tempFile.Close()
+	_ = tempFile.Close()
 
 	hash1, err := HashFile(tempFile.Name())
 	if err != nil {
@@ -63,13 +63,13 @@ func TestAttestation_VerifyIdentityAndTamperRejection(t *testing.T) {
 	}
 
 	// 1. Valid hash matches
-	if err := id.VerifyIdentity(id.ExeHash); err != nil {
+	if err = id.VerifyIdentity(id.ExeHash); err != nil {
 		t.Errorf("expected valid hash verification to succeed: %v", err)
 	}
 
 	// 2. Tampered hash is rejected
 	tamperedHash := "sha512:" + strings.Repeat("0", 128)
-	if err := id.VerifyIdentity(tamperedHash); err == nil {
+	if err = id.VerifyIdentity(tamperedHash); err == nil {
 		t.Errorf("expected tampered hash to be rejected")
 	}
 

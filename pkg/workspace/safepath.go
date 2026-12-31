@@ -166,15 +166,21 @@ func SafeCopyBetweenRoots(srcRootDir, dstRootDir, relPath string, maxBytes int64
 	if err != nil {
 		return fmt.Errorf("failed to open source root %q: %w", srcGuard.RootDir(), err)
 	}
-	defer srcRoot.Close()
+	defer func() { _ = srcRoot.Close() }()
 
 	dstRoot, err := os.OpenRoot(dstGuard.RootDir())
 	if err != nil {
 		return fmt.Errorf("failed to open destination root %q: %w", dstGuard.RootDir(), err)
 	}
-	defer dstRoot.Close()
+	defer func() { _ = dstRoot.Close() }()
 
-	// Reject any intermediate symlink in source or destination root
+	if err := ensureNoIntermediateSymlinks(srcRoot, dstRoot, cleanRel); err != nil {
+		return err
+	}
+	return copyRegularFileInRoots(srcRoot, dstRoot, cleanRel, maxBytes)
+}
+
+func ensureNoIntermediateSymlinks(srcRoot, dstRoot *os.Root, cleanRel string) error {
 	segments := strings.Split(cleanRel, string(filepath.Separator))
 	var partial string
 	for i := 0; i < len(segments)-1; i++ {
@@ -205,7 +211,10 @@ func SafeCopyBetweenRoots(srcRootDir, dstRootDir, relPath string, maxBytes int64
 			return fmt.Errorf("%w: destination intermediate component %q is a symlink or non-directory", ErrIllegalSymlinkTarget, partial)
 		}
 	}
+	return nil
+}
 
+func copyRegularFileInRoots(srcRoot, dstRoot *os.Root, cleanRel string, maxBytes int64) error {
 	srcFi, err := srcRoot.Lstat(cleanRel)
 	if err != nil {
 		return fmt.Errorf("failed to lstat source %q: %w", cleanRel, err)
@@ -235,9 +244,8 @@ func SafeCopyBetweenRoots(srcRootDir, dstRootDir, relPath string, maxBytes int64
 	if err != nil {
 		return fmt.Errorf("failed to open source file %q: %w", cleanRel, err)
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
-	// Verify opened fd matches Lstat regular file
 	inFi, err := in.Stat()
 	if err != nil || !os.SameFile(srcFi, inFi) {
 		return fmt.Errorf("security violation: source file %q changed during copy", cleanRel)
@@ -247,7 +255,7 @@ func SafeCopyBetweenRoots(srcRootDir, dstRootDir, relPath string, maxBytes int64
 	if err != nil {
 		return fmt.Errorf("failed to open destination file %q: %w", cleanRel, err)
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 
 	written, err := io.Copy(out, io.LimitReader(in, maxBytes+1))
 	if err != nil {
@@ -256,7 +264,6 @@ func SafeCopyBetweenRoots(srcRootDir, dstRootDir, relPath string, maxBytes int64
 	if written > maxBytes {
 		return fmt.Errorf("%w: copied bytes exceeded limit of %d", ErrQuotaExceeded, maxBytes)
 	}
-
 	return nil
 }
 

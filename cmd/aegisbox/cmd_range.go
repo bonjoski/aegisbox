@@ -9,11 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/netgate"
-	"github.com/bonjoski/aegisbox/pkg/telemetry"
+	"github.com/bonjoski/aegisbox/internal/netgate"
+	"github.com/bonjoski/aegisbox/internal/telemetry"
 )
-
-
 
 func runRange(ctx context.Context, args []string) error {
 	// Check if invoked as scenario benchmark test (e.g. aegisbox range test ... or aegisbox range --scenario ...)
@@ -103,7 +101,6 @@ func runRange(ctx context.Context, args []string) error {
 	fmt.Printf("🔒 Host Network Rules Pinned via [%s].\n", governor.Name())
 	fmt.Println("🛡️  Zero egress permitted outside specified target.")
 
-
 	// Execute sandboxed command using structured argv without shell flattening
 	execArgs := []string{"--mask", ".git/**,.env*"}
 	if *allowDegradedLocal {
@@ -113,4 +110,3 @@ func runRange(ctx context.Context, args []string) error {
 	execArgs = append(execArgs, cmdArgs...)
 	return runExec(ctx, execArgs)
 }
-

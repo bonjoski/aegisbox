@@ -2,7 +2,7 @@
 
 > **Use Case ID:** `AEG-UC-07`  
 > **Target Audience:** Product Engineers, Onboarding Developers, AppSec & ProdSec Workshop Leads  
-> **Platform Engine:** Aegisbox "See It Break" Engine (`pkg/learn`), Isolated `os.OpenRoot` Decoy Workspaces & Offline Deterministic Mock LLM
+> **Platform Engine:** Aegisbox "See It Break" Engine (`internal/learn`), Isolated `os.OpenRoot` Decoy Workspaces & Offline Deterministic Mock LLM
 
 ---
 

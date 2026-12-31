@@ -273,11 +273,11 @@ func (s *DaemonServer) StreamTelemetry(req *ipcv1.StreamTelemetryRequest, stream
 			return nil
 		case t := <-ticker.C:
 			frame := &ipcv1.TelemetryFrame{
-				TimestampNs:      t.UnixNano(),
-				VmId:             "system",
-				CpuPercent:       0.5,
-				MemoryRssBytes:   28 * 1024 * 1024,
-				CanaryTriggered:  false,
+				TimestampNs:     t.UnixNano(),
+				VmId:            "system",
+				CpuPercent:      0.5,
+				MemoryRssBytes:  28 * 1024 * 1024,
+				CanaryTriggered: false,
 			}
 			if err := stream.Send(frame); err != nil {
 				return err

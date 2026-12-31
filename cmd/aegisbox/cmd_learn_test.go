@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/aisafety"
-	"github.com/bonjoski/aegisbox/pkg/learn"
+	"github.com/bonjoski/aegisbox/internal/aisafety"
+	"github.com/bonjoski/aegisbox/internal/learn"
 )
 
 func TestCmdLearn_ListAndRunCheck(t *testing.T) {

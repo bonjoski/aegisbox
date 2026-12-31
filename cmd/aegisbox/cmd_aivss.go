@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/aivss"
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/aivss"
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -124,23 +124,22 @@ func executeAIVSSScore(ctx context.Context, args []string, stdin io.Reader, stdo
 			"aegisbox aivss score --help", "AIVSS scoring enforces monotonicity (aivss_score >= cvss_score) and strict metric validation.")
 	}
 
-	var outBytes []byte
+	return emitAIVSSScoreOutput(res, outFmt, *ruleID, *msgFlag, *uriFlag, *lineFlag, *outputPath, *quiet, *strict, jsonErrMode, stdout, stderr)
+}
+
+func emitAIVSSScoreOutput(res aivss.ScoreResult, outFmt, ruleID, msg, uri string, line int, outputPath string, quiet, strict, jsonErrMode bool, stdout, stderr io.Writer) int {
+	var (
+		outBytes []byte
+		err      error
+	)
 	switch outFmt {
 	case "json":
 		outBytes, err = aivss.FormatSingleJSON(res)
 	case "sarif":
 		outBytes, err = aivss.FormatSARIF([]aivss.SARIFItem{
-			{
-				RuleID:    *ruleID,
-				Message:   *msgFlag,
-				URI:       *uriFlag,
-				StartLine: *lineFlag,
-				Result:    res,
-			},
+			{RuleID: ruleID, Message: msg, URI: uri, StartLine: line, Result: res},
 		}, aivss.SARIFOptions{
-			ToolName:       "aegisbox",
-			ToolVersion:    version.Version,
-			InformationURI: "https://github.com/bonjoski/aegisbox",
+			ToolName: "aegisbox", ToolVersion: version.Version, InformationURI: "https://github.com/bonjoski/aegisbox",
 		})
 	default:
 		outBytes = []byte(formatAIVSSText(res))
@@ -150,22 +149,22 @@ func executeAIVSSScore(ctx context.Context, args []string, stdin io.Reader, stdo
 			"aegisbox aivss score --help", "Failed to serialize validated AIVSS score output.")
 	}
 
-	if outPath := strings.TrimSpace(*outputPath); outPath != "" {
+	if outPath := strings.TrimSpace(outputPath); outPath != "" {
 		if err := aivss.WriteFileAtomic(outPath, outBytes); err != nil {
 			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_OUTPUT_ERROR", err.Error(),
 				"aegisbox aivss score --help", "Atomic output writes refuse symlinks and enforce mode 0600 via os.OpenRoot.")
 		}
-		if !*quiet && outFmt == "text" {
+		if !quiet && outFmt == "text" {
 			_, _ = fmt.Fprintf(stdout, "Wrote AIVSS %s report to %s\n", outFmt, ux.SanitizeSingleLine(outPath))
 		}
-	} else if !*quiet || outFmt != "text" {
+	} else if !quiet || outFmt != "text" {
 		if _, err := stdout.Write(outBytes); err != nil {
 			return renderAIVSSError(stderr, jsonErrMode, "AEGISBOX_AIVSS_OUTPUT_ERROR", err.Error(),
 				"aegisbox aivss score --help", "Failed writing AIVSS output to stdout.")
 		}
 	}
 
-	if *strict && res.Provisional {
+	if strict && res.Provisional {
 		return 2
 	}
 	return 0

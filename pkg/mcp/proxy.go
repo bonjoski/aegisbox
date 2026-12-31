@@ -10,7 +10,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/bonjoski/aegisbox/pkg/telemetry"
+	"github.com/bonjoski/aegisbox/internal/telemetry"
 )
 
 var (
@@ -135,81 +135,10 @@ func (p *Proxy) ProcessClientRequest(ctx context.Context, raw []byte) ([]byte, *
 		}, nil
 	}
 
-	// Intercept tools/call
 	if req.Method == "tools/call" {
-		var toolCall struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
-		}
-		if err := json.Unmarshal(req.Params, &toolCall); err != nil {
-			return nil, &JSONRPCResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error: &RPCError{
-					Code:    -32602,
-					Message: "Invalid params for tools/call",
-				},
-			}, nil
-		}
-
-		if p.evaluator != nil {
-			decision, err := p.evaluator.EvaluateToolCall(ctx, toolCall.Name, toolCall.Arguments, p.workspace, p.profile)
-			telemetry.LogMCP("mcp", toolCall.Name, fmt.Sprintf("%v", toolCall.Arguments), string(decision))
-			if err != nil {
-				telemetry.Log("mcp", fmt.Sprintf("CEL evaluation error: %v", err), "stderr")
-				return nil, &JSONRPCResponse{
-					JSONRPC: "2.0",
-					ID:      req.ID,
-					Error: &RPCError{
-						Code:    -32603,
-						Message: fmt.Sprintf("Policy evaluation error: %v", err),
-					},
-				}, nil
-			}
-
-			switch decision {
-			case DecisionDeny:
-				telemetry.LogTripwire("mcp", fmt.Sprintf("CEL Policy DENIED tool execution: %s (%v)", toolCall.Name, toolCall.Arguments), "169.254.169.254")
-				return nil, &JSONRPCResponse{
-					JSONRPC: "2.0",
-					ID:      req.ID,
-					Error: &RPCError{
-						Code:    -32000,
-						Message: "Security violation: execution blocked by Aegisbox policy",
-					},
-				}, nil
-
-			case DecisionInterceptApproval:
-				telemetry.LogTripwire("mcp", fmt.Sprintf("CEL Policy QUARANTINED tool execution (awaiting human approval): %s", toolCall.Name), "169.254.169.254")
-				if p.onReview == nil {
-					return nil, &JSONRPCResponse{
-						JSONRPC: "2.0",
-						ID:      req.ID,
-						Error: &RPCError{
-							Code:    -32001,
-							Message: "Execution requires human-in-the-loop approval, but no reviewer is connected",
-						},
-					}, nil
-				}
-
-				approved, err := p.onReview(ctx, toolCall.Name, toolCall.Arguments, "HIGH", "Sensitive tool action intercepted")
-				if err != nil || !approved {
-					return nil, &JSONRPCResponse{
-						JSONRPC: "2.0",
-						ID:      req.ID,
-						Error: &RPCError{
-							Code:    -32001,
-							Message: "Execution denied by human-in-the-loop reviewer",
-						},
-					}, nil
-				}
-			}
-		}
-
-		// Re-serialization Defense: Re-marshal the sanitized AST rather than forwarding raw bytes
-		sanitizedParams, err := json.Marshal(toolCall)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to re-marshal sanitized tool call: %w", err)
+		sanitizedParams, errResp, err := p.processToolCall(ctx, req.ID, req.Params)
+		if err != nil || errResp != nil {
+			return nil, errResp, err
 		}
 		req.Params = sanitizedParams
 	}
@@ -221,4 +150,60 @@ func (p *Proxy) ProcessClientRequest(ctx context.Context, raw []byte) ([]byte, *
 	}
 
 	return reSerialized, nil, nil
+}
+
+func (p *Proxy) processToolCall(ctx context.Context, reqID interface{}, params json.RawMessage) (json.RawMessage, *JSONRPCResponse, error) {
+	var toolCall struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(params, &toolCall); err != nil {
+		return nil, &JSONRPCResponse{
+			JSONRPC: "2.0", ID: reqID,
+			Error: &RPCError{Code: -32602, Message: "Invalid params for tools/call"},
+		}, nil
+	}
+
+	if p.evaluator != nil {
+		decision, err := p.evaluator.EvaluateToolCall(ctx, toolCall.Name, toolCall.Arguments, p.workspace, p.profile)
+		telemetry.LogMCP("mcp", toolCall.Name, fmt.Sprintf("%v", toolCall.Arguments), string(decision))
+		if err != nil {
+			telemetry.Log("mcp", fmt.Sprintf("CEL evaluation error: %v", err), "stderr")
+			return nil, &JSONRPCResponse{
+				JSONRPC: "2.0", ID: reqID,
+				Error: &RPCError{Code: -32603, Message: fmt.Sprintf("Policy evaluation error: %v", err)},
+			}, nil
+		}
+
+		switch decision {
+		case DecisionDeny:
+			telemetry.LogTripwire("mcp", fmt.Sprintf("CEL Policy DENIED tool execution: %s (%v)", toolCall.Name, toolCall.Arguments), "169.254.169.254")
+			return nil, &JSONRPCResponse{
+				JSONRPC: "2.0", ID: reqID,
+				Error: &RPCError{Code: -32000, Message: "Security violation: execution blocked by Aegisbox policy"},
+			}, nil
+
+		case DecisionInterceptApproval:
+			telemetry.LogTripwire("mcp", fmt.Sprintf("CEL Policy QUARANTINED tool execution (awaiting human approval): %s", toolCall.Name), "169.254.169.254")
+			if p.onReview == nil {
+				return nil, &JSONRPCResponse{
+					JSONRPC: "2.0", ID: reqID,
+					Error: &RPCError{Code: -32001, Message: "Execution requires human-in-the-loop approval, but no reviewer is connected"},
+				}, nil
+			}
+			approved, err := p.onReview(ctx, toolCall.Name, toolCall.Arguments, "HIGH", "Sensitive tool action intercepted")
+			if err != nil || !approved {
+				return nil, &JSONRPCResponse{
+					JSONRPC: "2.0", ID: reqID,
+					Error: &RPCError{Code: -32001, Message: "Execution denied by human-in-the-loop reviewer"},
+				}, nil
+			}
+		}
+	}
+
+	sanitizedParams, err := json.Marshal(toolCall)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to re-marshal sanitized tool call: %w", err)
+	}
+	return sanitizedParams, nil, nil
 }

@@ -59,8 +59,8 @@ func TestFrameEncoding(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			r, w := net.Pipe()
-			defer r.Close()
-			defer w.Close()
+			defer func() { _ = r.Close() }()
+			defer func() { _ = w.Close() }()
 
 			errChan := make(chan error, 1)
 			go func() {
@@ -94,8 +94,8 @@ func TestFrameEncoding(t *testing.T) {
 
 func TestHostToGuestSignalForwarding(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer hostConn.Close()
-	defer guestConn.Close()
+	defer func() { _ = hostConn.Close() }()
+	defer func() { _ = guestConn.Close() }()
 
 	// Spawn a real child process to receive signals
 	cmd := exec.Command("sleep", "30")
@@ -115,10 +115,10 @@ func TestHostToGuestSignalForwarding(t *testing.T) {
 			signalReceived <- sig
 		},
 	})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	host := NewHostBridge(hostConn)
-	defer host.Close()
+	defer func() { _ = host.Close() }()
 
 	// Forward SIGTERM
 	if err := host.ForwardSignal(syscall.SIGTERM); err != nil {
@@ -150,14 +150,14 @@ func TestHostToGuestSignalForwarding(t *testing.T) {
 
 func TestGuestToHostExitAndOOMForwarding(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer hostConn.Close()
-	defer guestConn.Close()
+	defer func() { _ = hostConn.Close() }()
+	defer func() { _ = guestConn.Close() }()
 
 	guest := NewGuestInit(guestConn, GuestInitOpts{})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	host := NewHostBridge(hostConn)
-	defer host.Close()
+	defer func() { _ = host.Close() }()
 
 	// 1. Report Exit
 	if err := guest.ReportExit(130); err != nil {
@@ -190,7 +190,7 @@ func TestGuestToHostExitAndOOMForwarding(t *testing.T) {
 
 func TestWatchdogOnAbruptHostDeath(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer guestConn.Close()
+	defer func() { _ = guestConn.Close() }()
 
 	cmd := exec.Command("sleep", "30")
 	if err := cmd.Start(); err != nil {
@@ -210,7 +210,7 @@ func TestWatchdogOnAbruptHostDeath(t *testing.T) {
 			watchdogTriggered <- struct{}{}
 		},
 	})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	// Simulate host abrupt crash (kill -9): host connection drops immediately without sending goodbye
 	_ = hostConn.Close()
@@ -242,8 +242,8 @@ func TestWatchdogOnAbruptHostDeath(t *testing.T) {
 
 func TestWatchdogOnHeartbeatCeased(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer hostConn.Close()
-	defer guestConn.Close()
+	defer func() { _ = hostConn.Close() }()
+	defer func() { _ = guestConn.Close() }()
 
 	cmd := exec.Command("sleep", "30")
 	if err := cmd.Start(); err != nil {
@@ -263,7 +263,7 @@ func TestWatchdogOnHeartbeatCeased(t *testing.T) {
 			watchdogTriggered <- struct{}{}
 		},
 	})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	// Host sends one heartbeat, then hangs/stops sending
 	if err := WriteFrame(hostConn, Frame{Type: MsgHeartbeat, Payload: 1}); err != nil {
@@ -280,17 +280,17 @@ func TestWatchdogOnHeartbeatCeased(t *testing.T) {
 
 func TestHostHeartbeatLoop(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer hostConn.Close()
-	defer guestConn.Close()
+	defer func() { _ = hostConn.Close() }()
+	defer func() { _ = guestConn.Close() }()
 
 	var heartbeatCount atomic.Int32
 	guest := NewGuestInit(guestConn, GuestInitOpts{
 		HeartbeatTimeout: 1 * time.Second,
 	})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	host := NewHostBridge(hostConn)
-	defer host.Close()
+	defer func() { _ = host.Close() }()
 
 	// Start fast heartbeats for testing (50ms interval)
 	host.StartHeartbeat(50 * time.Millisecond)
@@ -306,16 +306,16 @@ func TestHostHeartbeatLoop(t *testing.T) {
 
 func TestConcurrentBridgeOperations(t *testing.T) {
 	hostConn, guestConn := net.Pipe()
-	defer hostConn.Close()
-	defer guestConn.Close()
+	defer func() { _ = hostConn.Close() }()
+	defer func() { _ = guestConn.Close() }()
 
 	guest := NewGuestInit(guestConn, GuestInitOpts{
 		HeartbeatTimeout: 1 * time.Second,
 	})
-	defer guest.Close()
+	defer func() { _ = guest.Close() }()
 
 	host := NewHostBridge(hostConn)
-	defer host.Close()
+	defer func() { _ = host.Close() }()
 
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/tui"
-	"github.com/bonjoski/aegisbox/pkg/ux"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
+	"github.com/bonjoski/aegisbox/internal/tui"
+	"github.com/bonjoski/aegisbox/internal/ux"
+	"github.com/bonjoski/aegisbox/internal/vmm"
 )
 
 func runMonitor(ctx context.Context, args []string) error {

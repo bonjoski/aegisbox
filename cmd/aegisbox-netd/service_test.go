@@ -164,7 +164,7 @@ func TestNetdServer_EndToEnd(t *testing.T) {
 
 	// 1. Allocate TAP successfully
 	allocResp, err := client.AllocateTap(ctx, &ipcv1.AllocateTapRequest{
-		TargetUid:      uint32(os.Getuid()),
+		TargetUid:     uint32(os.Getuid()),
 		RequestedName: "aegis-tap42",
 	})
 	if err != nil {

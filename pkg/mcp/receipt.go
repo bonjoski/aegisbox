@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -13,13 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/version"
 )
 
@@ -386,18 +383,18 @@ func VerifyReceiptEnvelope(env *DSSEEnvelope, pub *mldsa.PublicKey) (*InTotoStat
 
 // ReceiptParams carries inputs for emitting a signed BLPR-v1 receipt.
 type ReceiptParams struct {
-	ReceiptDir     string
-	SessionID      string
-	WorkspaceDir   string
+	ReceiptDir          string
+	SessionID           string
+	WorkspaceDir        string
 	SubjectName         string
 	SubjectDigest       string
 	SubjectDigestSHA256 string
-	Verdict        ReceiptVerdict
-	Proven         bool
-	Claims         map[string]interface{}
-	FixForwardCode string
-	Signer         ReceiptSigner
-	ExplicitEmit   bool
+	Verdict             ReceiptVerdict
+	Proven              bool
+	Claims              map[string]interface{}
+	FixForwardCode      string
+	Signer              ReceiptSigner
+	ExplicitEmit        bool
 }
 
 // EmitBLPRReceipt builds, signs via Locksmith UDS, and atomically writes a BLPR-v1 receipt.
@@ -410,11 +407,8 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 	if receiptDir == "" {
 		if p.ExplicitEmit {
 			return "", "", &UBMCPError{
-				SchemaVersion:  UBMCPSchemaVersion,
-				Tool:           BLPRProducerTool,
-				Code:           "AEGISBOX_RECEIPT_DIR_UNSET",
-				ExitCode:       ExitPolicyDeny,
-				Retryable:      true,
+				SchemaVersion: UBMCPSchemaVersion, Tool: BLPRProducerTool, Code: "AEGISBOX_RECEIPT_DIR_UNSET",
+				ExitCode: ExitPolicyDeny, Retryable: true,
 				Summary:        "Receipt emission was requested, but FABRIAL_RECEIPT_DIR is not set.",
 				RemediationCmd: `eval "$(fabrial session begin)"`,
 				Why:            "BLPR-v1 receipts are persisted inside the active local Fabrial session directory.",
@@ -423,23 +417,35 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 		return "", "", nil
 	}
 
-	// Security invariant: ALWAYS reject symlinked receipt directories BEFORE dialing Locksmith or writing anything.
 	if err := validateReceiptDirNoSymlink(receiptDir); err != nil {
-		return "", "", &UBMCPError{
-			SchemaVersion:  UBMCPSchemaVersion,
-			Tool:           BLPRProducerTool,
-			Code:           "AEGISBOX_RECEIPT_SYMLINK_BLOCKED",
-			ExitCode:       ExitPolicyDeny,
-			Retryable:      false,
-			Summary:        "Refused to write BLPR-v1 receipt because FABRIAL_RECEIPT_DIR resolves through a symlink.",
-			RemediationCmd: `eval "$(fabrial session begin)"`,
-			Why:            "Receipt directories must be real local directories opened with O_NOFOLLOW to prevent symlink traversal attacks.",
-		}
+		return "", "", symlinkReceiptError()
 	}
 
 	sessionID := normalizeSessionID(p.SessionID)
 	receiptID := generateReceiptID()
+	payloadBytes, err := buildBLPRStatementPayload(p, sessionID, receiptID)
+	if err != nil {
+		return "", "", err
+	}
 
+	signer := resolveBLPRSigner(p.Signer)
+	if signer == nil {
+		if p.ExplicitEmit {
+			return "", "", &UBMCPError{
+				SchemaVersion: UBMCPSchemaVersion, Tool: BLPRProducerTool, Code: "AEGISBOX_RECEIPT_SIGN_FAILED",
+				ExitCode: ExitBiometricRequired, Retryable: true,
+				Summary:        "Locksmith UDS signer is unavailable for BLPR-v1 receipt signing.",
+				RemediationCmd: `eval "$(fabrial session begin)"`,
+				Why:            "Signed local receipts require an active Locksmith session daemon over LOCKSMITH_SOCKET.",
+			}
+		}
+		return "", "", nil
+	}
+
+	return signAndWriteBLPRReceipt(ctx, signer, p.ExplicitEmit, receiptDir, sessionID, receiptID, payloadBytes)
+}
+
+func buildBLPRStatementPayload(p ReceiptParams, sessionID, receiptID string) ([]byte, error) {
 	headSHA := resolveWorktreeHeadSHA(p.WorkspaceDir)
 	subjectName := strings.TrimSpace(p.SubjectName)
 	if subjectName == "" {
@@ -449,22 +455,9 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 		subjectName = subjectName[:512]
 	}
 
-	raw512 := strings.ToLower(strings.TrimSpace(p.SubjectDigest))
-	raw256 := strings.ToLower(strings.TrimSpace(p.SubjectDigestSHA256))
-	var digest, digest256 string
-	switch {
-	case raw512 == "" && raw256 == "":
-		seed := []byte(subjectName + ":" + headSHA)
-		sum := sha512.Sum512(seed)
-		digest = hex.EncodeToString(sum[:])
-		// cbom:ignore-non-crypto reason="external in-toto/SLSA interop digest alongside sha512"
-		sum256 := sha256.Sum256(seed)
-		digest256 = hex.EncodeToString(sum256[:])
-	case sha512HexRe.MatchString(raw512) && sha256HexRe.MatchString(raw256):
-		digest = raw512
-		digest256 = raw256
-	default:
-		return "", "", errors.New("BLPR receipt subject digests must provide matching valid sha512 (128-hex) and sha256 (64-hex) pair or omit both")
+	digest, digest256, err := resolveSubjectDigests(subjectName, headSHA, p.SubjectDigest, p.SubjectDigestSHA256)
+	if err != nil {
+		return nil, err
 	}
 
 	claimsMap := p.Claims
@@ -473,14 +466,13 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 	}
 	claimsJSON, err := json.Marshal(claimsMap)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal BLPR-v1 claims: %w", err)
+		return nil, fmt.Errorf("marshal BLPR-v1 claims: %w", err)
 	}
 
 	fixCode := ux.SanitizeSingleLine(strings.ToUpper(p.FixForwardCode))
 	if fixCode != "" && !codeRe.MatchString(fixCode) {
 		fixCode = ""
 	}
-
 	ver := strings.TrimSpace(version.Version)
 	if ver == "" {
 		ver = "0.9.2"
@@ -489,84 +481,69 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 	stmt := InTotoStatement{
 		Type: StatementTypeV1,
 		Subject: []ReceiptSubject{
-			{
-				Name: subjectName,
-				Digest: map[string]string{
-					"sha512": digest,
-					"sha256": digest256,
-				},
-			},
+			{Name: subjectName, Digest: map[string]string{"sha512": digest, "sha256": digest256}},
 		},
 		PredicateType: PredicateTypeV1,
 		Predicate: ReceiptPredicate{
-			SchemaVersion: BLPRSchemaVersion,
-			ReceiptID:     receiptID,
-			Timestamp:     time.Now().UTC(),
-			Session: ReceiptSession{
-				SessionID:       sessionID,
-				ActorMode:       "aidlc",
-				WorktreeHeadSHA: headSHA,
-			},
-			Producer: ReceiptProducer{
-				Tool:    BLPRProducerTool,
-				Version: ver,
-				Stage:   BLPRProducerStage,
-			},
+			SchemaVersion:  BLPRSchemaVersion,
+			ReceiptID:      receiptID,
+			Timestamp:      time.Now().UTC(),
+			Session:        ReceiptSession{SessionID: sessionID, ActorMode: "aidlc", WorktreeHeadSHA: headSHA},
+			Producer:       ReceiptProducer{Tool: BLPRProducerTool, Version: ver, Stage: BLPRProducerStage},
 			Verdict:        p.Verdict,
 			Proven:         p.Proven,
 			Claims:         claimsJSON,
 			FixForwardCode: fixCode,
 		},
 	}
-
 	payloadBytes, err := json.Marshal(stmt)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal BLPR-v1 statement: %w", err)
+		return nil, fmt.Errorf("marshal BLPR-v1 statement: %w", err)
 	}
+	return payloadBytes, nil
+}
 
-	signer := p.Signer
-	if signer == nil {
-		broker, bErr := NewLocksmithBroker()
-		if bErr == nil {
-			signer = broker
-		}
+func resolveSubjectDigests(subjectName, headSHA, raw512In, raw256In string) (string, string, error) {
+	raw512 := strings.ToLower(strings.TrimSpace(raw512In))
+	raw256 := strings.ToLower(strings.TrimSpace(raw256In))
+	switch {
+	case raw512 == "" && raw256 == "":
+		seed := []byte(subjectName + ":" + headSHA)
+		sum := sha512.Sum512(seed)
+		// cbom:ignore-non-crypto reason="external in-toto/SLSA interop digest alongside sha512"
+		sum256 := sha256.Sum256(seed)
+		return hex.EncodeToString(sum[:]), hex.EncodeToString(sum256[:]), nil
+	case sha512HexRe.MatchString(raw512) && sha256HexRe.MatchString(raw256):
+		return raw512, raw256, nil
+	default:
+		return "", "", errors.New("BLPR receipt subject digests must provide matching valid sha512 (128-hex) and sha256 (64-hex) pair or omit both")
 	}
-	if signer == nil {
-		if p.ExplicitEmit {
-			return "", "", &UBMCPError{
-				SchemaVersion:  UBMCPSchemaVersion,
-				Tool:           BLPRProducerTool,
-				Code:           "AEGISBOX_RECEIPT_SIGN_FAILED",
-				ExitCode:       ExitBiometricRequired,
-				Retryable:      true,
-				Summary:        "Locksmith UDS signer is unavailable for BLPR-v1 receipt signing.",
-				RemediationCmd: `eval "$(fabrial session begin)"`,
-				Why:            "Signed local receipts require an active Locksmith session daemon over LOCKSMITH_SOCKET.",
-			}
-		}
-		return "", "", nil
-	}
+}
 
+func resolveBLPRSigner(s ReceiptSigner) ReceiptSigner {
+	if s != nil {
+		return s
+	}
+	if broker, err := NewLocksmithBroker(); err == nil {
+		return broker
+	}
+	return nil
+}
+
+func signAndWriteBLPRReceipt(ctx context.Context, signer ReceiptSigner, explicitEmit bool, receiptDir, sessionID, receiptID string, payloadBytes []byte) (string, string, error) {
 	pae := PAE(DSSEPayloadType, payloadBytes)
 	keyID, sigBytes, signErr := signer.SignDSSE(ctx, sessionID, pae)
 	if signErr != nil {
-		// Ambient FABRIAL_RECEIPT_DIR without explicit emit_receipt only tolerates an unreachable Locksmith daemon;
-		// explicit denials, biometric failures, invalid signature lengths, and AEGISBOX_CNSA2_STRICT=1 downgrades MUST fail closed.
-		if !p.ExplicitEmit && (errors.Is(signErr, ErrLocksmithUnavailable) || errors.Is(signErr, ErrLocksmithNotFound)) {
+		if !explicitEmit && (errors.Is(signErr, ErrLocksmithUnavailable) || errors.Is(signErr, ErrLocksmithNotFound)) {
 			return "", "", nil
 		}
-		exitCode := ExitPolicyDeny
-		code := "AEGISBOX_RECEIPT_SIGN_FAILED"
+		exitCode, code := ExitPolicyDeny, "AEGISBOX_RECEIPT_SIGN_FAILED"
 		if errors.Is(signErr, ErrBiometricDenied) {
-			exitCode = ExitBiometricRequired
-			code = "AEGISBOX_BIOMETRIC_REQUIRED"
+			exitCode, code = ExitBiometricRequired, "AEGISBOX_BIOMETRIC_REQUIRED"
 		}
 		return "", "", &UBMCPError{
-			SchemaVersion:  UBMCPSchemaVersion,
-			Tool:           BLPRProducerTool,
-			Code:           code,
-			ExitCode:       exitCode,
-			Retryable:      true,
+			SchemaVersion: UBMCPSchemaVersion, Tool: BLPRProducerTool, Code: code,
+			ExitCode: exitCode, Retryable: true,
 			Summary:        fmt.Sprintf("Failed to sign BLPR receipt via Locksmith UDS: %v", signErr),
 			RemediationCmd: `eval "$(fabrial session begin)"`,
 			Why:            "BLPR receipts fail closed on signing denial, biometric failure, or CNSA 2.0 signature downgrade.",
@@ -576,289 +553,27 @@ func EmitBLPRReceipt(ctx context.Context, p ReceiptParams) (string, string, erro
 	if !strings.HasPrefix(keyID, "spiffe://bonjoski.local/session/sess_") {
 		keyID = "spiffe://bonjoski.local/session/" + sessionID
 	}
-
 	env := &DSSEEnvelope{
 		PayloadType: DSSEPayloadType,
 		Payload:     base64.StdEncoding.EncodeToString(payloadBytes),
-		Signatures: []DSSESignature{
-			{
-				KeyID: keyID,
-				Sig:   base64.StdEncoding.EncodeToString(sigBytes),
-			},
-		},
+		Signatures:  []DSSESignature{{KeyID: keyID, Sig: base64.StdEncoding.EncodeToString(sigBytes)}},
 	}
-
 	outPath, err := WriteReceiptAtomic(receiptDir, env, receiptID)
 	if err != nil {
 		if errors.Is(err, ErrSymlinkReceiptDir) {
-			return "", "", &UBMCPError{
-				SchemaVersion:  UBMCPSchemaVersion,
-				Tool:           BLPRProducerTool,
-				Code:           "AEGISBOX_RECEIPT_SYMLINK_BLOCKED",
-				ExitCode:       ExitPolicyDeny,
-				Retryable:      false,
-				Summary:        "Refused to write BLPR-v1 receipt because FABRIAL_RECEIPT_DIR resolves through a symlink.",
-				RemediationCmd: `eval "$(fabrial session begin)"`,
-				Why:            "Receipt directories must be real local directories opened with O_NOFOLLOW to prevent symlink traversal attacks.",
-			}
+			return "", "", symlinkReceiptError()
 		}
 		return "", "", err
 	}
-
 	return receiptID, outPath, nil
 }
 
-// WriteReceiptAtomic validates receiptDir against symlinks, opens it via os.OpenRoot,
-// creates a mode 0600 temp file with O_CREAT|O_EXCL, fsyncs, and atomically renames it.
-func WriteReceiptAtomic(receiptDir string, env *DSSEEnvelope, receiptID string) (string, error) {
-	if err := validateReceiptDirNoSymlink(receiptDir); err != nil {
-		return "", err
+func symlinkReceiptError() error {
+	return &UBMCPError{
+		SchemaVersion: UBMCPSchemaVersion, Tool: BLPRProducerTool, Code: "AEGISBOX_RECEIPT_SYMLINK_BLOCKED",
+		ExitCode: ExitPolicyDeny, Retryable: false,
+		Summary:        "Refused to write BLPR-v1 receipt because FABRIAL_RECEIPT_DIR resolves through a symlink.",
+		RemediationCmd: `eval "$(fabrial session begin)"`,
+		Why:            "Receipt directories must be real local directories opened with O_NOFOLLOW to prevent symlink traversal attacks.",
 	}
-
-	if err := os.MkdirAll(receiptDir, 0o700); err != nil {
-		return "", fmt.Errorf("create receipt dir: %w", err)
-	}
-
-	// Re-check after MkdirAll to close any TOCTOU window on the leaf directory.
-	if err := validateReceiptDirNoSymlink(receiptDir); err != nil {
-		return "", err
-	}
-
-	root, err := os.OpenRoot(receiptDir)
-	if err != nil {
-		return "", fmt.Errorf("open receipt root: %w", err)
-	}
-	defer root.Close()
-
-	data, err := json.MarshalIndent(env, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("marshal DSSE envelope: %w", err)
-	}
-	data = append(data, '\n')
-
-	suffix := strings.TrimPrefix(receiptID, "rcpt_")
-	if suffix == "" {
-		suffix = randomAlphaNum(16)
-	}
-	finalName := fmt.Sprintf("%d-%s-%s.dsse.json", time.Now().UTC().UnixMilli(), BLPRProducerTool, suffix)
-	tmpName := fmt.Sprintf(".tmp-%s-%s", suffix, randomAlphaNum(8))
-
-	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("create atomic receipt temp file: %w", err)
-	}
-
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("write receipt temp file: %w", err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("fsync receipt temp file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("close receipt temp file: %w", err)
-	}
-
-	if err := root.Rename(tmpName, finalName); err != nil {
-		_ = root.Remove(tmpName)
-		return "", fmt.Errorf("atomic rename receipt: %w", err)
-	}
-
-	return filepath.Join(receiptDir, finalName), nil
-}
-
-// validateReceiptDirNoSymlink ensures neither receiptDir nor any non-system ancestor is a symlink.
-func validateReceiptDirNoSymlink(receiptDir string) error {
-	if strings.TrimSpace(receiptDir) == "" || strings.ContainsRune(receiptDir, '\x00') {
-		return fmt.Errorf("%w: empty or invalid path", ErrSymlinkReceiptDir)
-	}
-	clean := filepath.Clean(receiptDir)
-
-	// Walk every existing component from clean upward, rejecting any symlink
-	// (while exempting macOS well-known top-level OS symlinks /var, /tmp, /etc -> /private/*).
-	cur := clean
-	for {
-		if isDarwinSystemSymlinkRoot(cur) {
-			break
-		}
-		fi, err := os.Lstat(cur)
-		if err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("%w: %s is a symlink", ErrSymlinkReceiptDir, cur)
-			}
-			if !fi.IsDir() {
-				return fmt.Errorf("%w: %s is not a directory", ErrSymlinkReceiptDir, cur)
-			}
-		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("%w: stat %s: %v", ErrSymlinkReceiptDir, cur, err)
-		}
-
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	return nil
-}
-
-func isDarwinSystemSymlinkRoot(p string) bool {
-	if runtime.GOOS != "darwin" {
-		return false
-	}
-	switch p {
-	case "/var", "/tmp", "/etc":
-		return true
-	default:
-		return false
-	}
-}
-
-func normalizeSessionID(sessionID string) string {
-	candidates := []string{
-		strings.TrimSpace(sessionID),
-		strings.TrimSpace(os.Getenv("FABRIAL_SESSION_ID")),
-	}
-	for _, c := range candidates {
-		if sessionIDRe.MatchString(c) {
-			return c
-		}
-	}
-	return "sess_" + randomAlphaNum(20)
-}
-
-func generateReceiptID() string {
-	return "rcpt_" + randomAlphaNum(20)
-}
-
-func randomAlphaNum(n int) string {
-	b := make([]byte, (n+1)/2)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("%016X", time.Now().UTC().UnixNano())
-	}
-	s := strings.ToUpper(hex.EncodeToString(b))
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
-
-// resolveWorktreeHeadSHA reads .git/HEAD without spawning any subprocesses.
-func resolveWorktreeHeadSHA(dir string) string {
-	const fallback = "0000000000000000000000000000000000000000"
-	if dir == "" {
-		var err error
-		dir, err = os.Getwd()
-		if err != nil {
-			return fallback
-		}
-	}
-	cur := filepath.Clean(dir)
-	for {
-		gitPath := filepath.Join(cur, ".git")
-		fi, err := os.Stat(gitPath)
-		if err == nil {
-			gitDir := gitPath
-			if !fi.IsDir() {
-				// Worktree .git file: "gitdir: /path/to/gitdir"
-				raw, rErr := os.ReadFile(gitPath)
-				if rErr == nil {
-					line := strings.TrimSpace(string(raw))
-					if strings.HasPrefix(line, "gitdir:") {
-						target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-						if !filepath.IsAbs(target) {
-							target = filepath.Join(cur, target)
-						}
-						gitDir = filepath.Clean(target)
-					}
-				}
-			}
-			if sha := readGitHeadSHA(gitDir); sha != "" {
-				return sha
-			}
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	return fallback
-}
-
-func readGitHeadSHA(gitDir string) string {
-	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
-	if err != nil {
-		return ""
-	}
-	head := strings.TrimSpace(string(raw))
-	if gitSHARe.MatchString(head) {
-		return head
-	}
-	if strings.HasPrefix(head, "ref:") {
-		ref := strings.TrimSpace(strings.TrimPrefix(head, "ref:"))
-		if refRaw, rErr := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(ref))); rErr == nil {
-			sha := strings.TrimSpace(string(refRaw))
-			if gitSHARe.MatchString(sha) {
-				return sha
-			}
-		}
-		// Check commondir for linked worktrees
-		if commonRaw, cErr := os.ReadFile(filepath.Join(gitDir, "commondir")); cErr == nil {
-			commonDir := strings.TrimSpace(string(commonRaw))
-			if !filepath.IsAbs(commonDir) {
-				commonDir = filepath.Join(gitDir, commonDir)
-			}
-			if refRaw, rErr := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(ref))); rErr == nil {
-				sha := strings.TrimSpace(string(refRaw))
-				if gitSHARe.MatchString(sha) {
-					return sha
-				}
-			}
-		}
-	}
-	return ""
-}
-
-func sanitizeSelfHealArgs(args map[string]interface{}) map[string]interface{} {
-	out := make(map[string]interface{}, len(args))
-	for k, v := range args {
-		cleanKey := ux.SanitizeSingleLine(k)
-		if cleanKey == "" {
-			continue
-		}
-		switch val := v.(type) {
-		case string:
-			out[cleanKey] = ux.SanitizeSingleLine(val)
-		case []string:
-			arr := make([]string, 0, len(val))
-			for _, item := range val {
-				arr = append(arr, ux.SanitizeSingleLine(item))
-			}
-			out[cleanKey] = arr
-		default:
-			out[cleanKey] = v
-		}
-	}
-	return out
-}
-
-func truncateUTF8(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	runes := []rune(s)
-	var b strings.Builder
-	for _, r := range runes {
-		if b.Len()+len(string(r)) > maxLen {
-			break
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
 }

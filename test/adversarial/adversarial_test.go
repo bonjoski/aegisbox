@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
-	"github.com/bonjoski/aegisbox/pkg/netgate"
-	"github.com/bonjoski/aegisbox/pkg/policy"
+	"github.com/bonjoski/aegisbox/internal/argus"
+	"github.com/bonjoski/aegisbox/internal/netgate"
+	"github.com/bonjoski/aegisbox/internal/policy"
+	"github.com/bonjoski/aegisbox/internal/telemetry"
+	"github.com/bonjoski/aegisbox/internal/tui"
+	"github.com/bonjoski/aegisbox/internal/vmm"
 	"github.com/bonjoski/aegisbox/pkg/proxy"
 	"github.com/bonjoski/aegisbox/pkg/pty"
-	"github.com/bonjoski/aegisbox/pkg/telemetry"
-	"github.com/bonjoski/aegisbox/pkg/tui"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
 	"github.com/bonjoski/aegisbox/pkg/workspace"
 )
 

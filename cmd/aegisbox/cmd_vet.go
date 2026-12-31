@@ -9,9 +9,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
-	"github.com/bonjoski/aegisbox/pkg/telemetry"
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/argus"
+	"github.com/bonjoski/aegisbox/internal/telemetry"
+	"github.com/bonjoski/aegisbox/internal/ux"
 )
 
 const maxVetStdinBytes = 1 << 20 // 1 MiB bounded stdin read
@@ -22,6 +22,13 @@ func runVet(ctx context.Context, args []string) error {
 		return exitWithCode(code, "", true)
 	}
 	return nil
+}
+
+type vetPkgResultJSON struct {
+	Ecosystem     string `json:"ecosystem"`
+	Name          string `json:"name"`
+	ExistsInIndex bool   `json:"exists_in_index"`
+	LookupError   string `json:"lookup_error,omitempty"`
 }
 
 func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -41,52 +48,9 @@ func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	useJSON := *asJSON || wantsJSONOutput(flagArgs, os.Getenv)
 
-	var cmdStr string
-	switch {
-	case hasDashDash && len(passthroughArgs) > 0:
-		cmdStr = strings.Join(passthroughArgs, " ")
-	case fs.NArg() == 1 && fs.Arg(0) == "-":
-		raw, err := io.ReadAll(io.LimitReader(stdin, maxVetStdinBytes+1))
-		if err != nil {
-			ffe := &ux.FixForwardError{
-				Tool:           "aegisbox",
-				Code:           "AEGISBOX_VET_STDIN_ERROR",
-				Summary:        fmt.Sprintf("Failed reading command from stdin: %v", err),
-				RemediationCmd: "aegisbox vet -- \"<command>\"",
-				WhyOneLiner:    "Stdin input is bounded to 1 MiB and must be readable UTF-8 text.",
-				ExitCode:       2,
-			}
-			_ = ffe.Render(stderr, useJSON, false)
-			return 2
-		}
-		if len(raw) > maxVetStdinBytes {
-			ffe := &ux.FixForwardError{
-				Tool:           "aegisbox",
-				Code:           "AEGISBOX_VET_INPUT_TOO_LARGE",
-				Summary:        "Stdin command payload exceeded 1 MiB safety cap",
-				RemediationCmd: "Split large scripts and vet individual commands.",
-				WhyOneLiner:    "Bounded input size prevents AST parser resource exhaustion.",
-				ExitCode:       2,
-			}
-			_ = ffe.Render(stderr, useJSON, false)
-			return 2
-		}
-		cmdStr = strings.TrimSpace(string(raw))
-	case fs.NArg() >= 1:
-		cmdStr = strings.Join(fs.Args(), " ")
-	}
-
-	if strings.TrimSpace(cmdStr) == "" {
-		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_VET_MISSING_COMMAND",
-			Summary:        "No command string provided to vet",
-			RemediationCmd: "aegisbox vet -- \"npm install express\"",
-			WhyOneLiner:    "Supply a quoted command, positional args after --, or '-' to read from stdin.",
-			ExitCode:       2,
-		}
-		_ = ffe.Render(stderr, useJSON, false)
-		return 2
+	cmdStr, code := resolveVetCommand(fs, passthroughArgs, hasDashDash, stdin, stderr, useJSON)
+	if code != 0 {
+		return code
 	}
 
 	runLiveRegistry := *checkPkgs && !*offline
@@ -102,12 +66,9 @@ func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if err != nil {
 		telemetry.Log("vet", fmt.Sprintf("Argus pre-flight analysis failed: %v", err), "stderr")
 		ffe := &ux.FixForwardError{
-			Tool:           "aegisbox",
-			Code:           "AEGISBOX_VET_ANALYSIS_ERROR",
-			Summary:        fmt.Sprintf("Pre-flight analysis failed: %v", err),
-			RemediationCmd: "aegisbox vet --offline -- \"<command>\"",
-			WhyOneLiner:    "Argus parses commands safely before host or microVM execution.",
-			ExitCode:       1,
+			Tool: "aegisbox", Code: "AEGISBOX_VET_ANALYSIS_ERROR",
+			Summary: fmt.Sprintf("Pre-flight analysis failed: %v", err), RemediationCmd: "aegisbox vet --offline -- \"<command>\"",
+			WhyOneLiner: "Argus parses commands safely before host or microVM execution.", ExitCode: 1,
 		}
 		_ = ffe.Render(stderr, useJSON, false)
 		return 1
@@ -116,34 +77,76 @@ func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if *strict && len(report.Findings) > 0 {
 		report.Allowed = false
 	}
+	pkgChecks := verifyVetPackages(ctx, runLiveRegistry, *strict, verifier, report)
+	return renderVetReport(stdout, cmdStr, report, pkgChecks, *offline, *strict, *quiet, useJSON)
+}
 
-	type pkgResultJSON struct {
-		Ecosystem     string `json:"ecosystem"`
-		Name          string `json:"name"`
-		ExistsInIndex bool   `json:"exists_in_index"`
-		LookupError   string `json:"lookup_error,omitempty"`
-	}
-	var pkgChecks []pkgResultJSON
-
-	if runLiveRegistry && verifier != nil && len(report.ExtractedPkgs) > 0 {
-		for _, pkg := range report.ExtractedPkgs {
-			res, vErr := verifier.VerifyPackage(ctx, pkg)
-			if vErr != nil {
-				pkgChecks = append(pkgChecks, pkgResultJSON{Ecosystem: pkg.Ecosystem, Name: pkg.Name, LookupError: vErr.Error()})
-				if *strict {
-					report.Allowed = false
-				}
-				continue
+func resolveVetCommand(fs *flag.FlagSet, passthroughArgs []string, hasDashDash bool, stdin io.Reader, stderr io.Writer, useJSON bool) (string, int) {
+	var cmdStr string
+	switch {
+	case hasDashDash && len(passthroughArgs) > 0:
+		cmdStr = strings.Join(passthroughArgs, " ")
+	case fs.NArg() == 1 && fs.Arg(0) == "-":
+		raw, err := io.ReadAll(io.LimitReader(stdin, maxVetStdinBytes+1))
+		if err != nil {
+			ffe := &ux.FixForwardError{
+				Tool: "aegisbox", Code: "AEGISBOX_VET_STDIN_ERROR",
+				Summary: fmt.Sprintf("Failed reading command from stdin: %v", err), RemediationCmd: "aegisbox vet -- \"<command>\"",
+				WhyOneLiner: "Stdin input is bounded to 1 MiB and must be readable UTF-8 text.", ExitCode: 2,
 			}
-			pkgChecks = append(pkgChecks, pkgResultJSON{Ecosystem: pkg.Ecosystem, Name: pkg.Name, ExistsInIndex: res.ExistsInIndex})
-			if !res.ExistsInIndex {
-				telemetry.LogTripwire("vet", fmt.Sprintf("Hallucinated package / slopsquat blocked: [%s] %s", pkg.Ecosystem, pkg.Name), "registry."+pkg.Ecosystem+".org")
+			_ = ffe.Render(stderr, useJSON, false)
+			return "", 2
+		}
+		if len(raw) > maxVetStdinBytes {
+			ffe := &ux.FixForwardError{
+				Tool: "aegisbox", Code: "AEGISBOX_VET_INPUT_TOO_LARGE",
+				Summary: "Stdin command payload exceeded 1 MiB safety cap", RemediationCmd: "Split large scripts and vet individual commands.",
+				WhyOneLiner: "Bounded input size prevents AST parser resource exhaustion.", ExitCode: 2,
+			}
+			_ = ffe.Render(stderr, useJSON, false)
+			return "", 2
+		}
+		cmdStr = strings.TrimSpace(string(raw))
+	case fs.NArg() >= 1:
+		cmdStr = strings.Join(fs.Args(), " ")
+	}
+	if strings.TrimSpace(cmdStr) == "" {
+		ffe := &ux.FixForwardError{
+			Tool: "aegisbox", Code: "AEGISBOX_VET_MISSING_COMMAND",
+			Summary: "No command string provided to vet", RemediationCmd: "aegisbox vet -- \"npm install express\"",
+			WhyOneLiner: "Supply a quoted command, positional args after --, or '-' to read from stdin.", ExitCode: 2,
+		}
+		_ = ffe.Render(stderr, useJSON, false)
+		return "", 2
+	}
+	return cmdStr, 0
+}
+
+func verifyVetPackages(ctx context.Context, runLiveRegistry, strict bool, verifier *argus.PublicRegistryVerifier, report *argus.ASTReport) []vetPkgResultJSON {
+	if !runLiveRegistry || verifier == nil || len(report.ExtractedPkgs) == 0 {
+		return nil
+	}
+	var pkgChecks []vetPkgResultJSON
+	for _, pkg := range report.ExtractedPkgs {
+		res, vErr := verifier.VerifyPackage(ctx, pkg)
+		if vErr != nil {
+			pkgChecks = append(pkgChecks, vetPkgResultJSON{Ecosystem: pkg.Ecosystem, Name: pkg.Name, LookupError: vErr.Error()})
+			if strict {
 				report.Allowed = false
 			}
+			continue
+		}
+		pkgChecks = append(pkgChecks, vetPkgResultJSON{Ecosystem: pkg.Ecosystem, Name: pkg.Name, ExistsInIndex: res.ExistsInIndex})
+		if !res.ExistsInIndex {
+			telemetry.LogTripwire("vet", fmt.Sprintf("Hallucinated package / slopsquat blocked: [%s] %s", pkg.Ecosystem, pkg.Name), "registry."+pkg.Ecosystem+".org")
+			report.Allowed = false
 		}
 	}
+	return pkgChecks
+}
 
-	if !*quiet && !useJSON {
+func renderVetReport(stdout io.Writer, cmdStr string, report *argus.ASTReport, pkgChecks []vetPkgResultJSON, offline, strict, quiet, useJSON bool) int {
+	if !quiet && !useJSON {
 		_, _ = fmt.Fprintf(stdout, "🛡️  Aegisbox Pre-Flight Vet (Argus Engine)\nCommand: %s\n\n", cmdStr)
 	}
 	for i, f := range report.Findings {
@@ -152,14 +155,14 @@ func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, std
 			target = strings.TrimPrefix(strings.TrimPrefix(f.MatchedText, "http://"), "https://")
 		}
 		telemetry.LogTripwire("vet", fmt.Sprintf("Argus Rule %s: %s (matched: %s)", f.RuleID, f.Description, f.MatchedText), target)
-		if !*quiet && !useJSON {
+		if !quiet && !useJSON {
 			if i == 0 {
 				_, _ = fmt.Fprintf(stdout, "🚨 Security Findings (%d):\n", len(report.Findings))
 			}
 			_, _ = fmt.Fprintf(stdout, "  [%d] [%s] %s: %s\n      Matched: %s\n", i+1, f.Severity, f.RuleID, f.Description, f.MatchedText)
 		}
 	}
-	if !*quiet && !useJSON {
+	if !quiet && !useJSON {
 		if len(report.Findings) == 0 {
 			_, _ = fmt.Fprintln(stdout, "  ✅ No AST or pattern anomalies detected.")
 		}
@@ -188,17 +191,12 @@ func executeVet(ctx context.Context, args []string, stdin io.Reader, stdout, std
 
 	if useJSON {
 		payload := map[string]any{
-			"command":        cmdStr,
-			"allowed":        report.Allowed,
-			"verdict":        verdict,
-			"offline":        *offline,
-			"strict":         *strict,
-			"findings":       report.Findings,
-			"package_checks": pkgChecks,
+			"command": cmdStr, "allowed": report.Allowed, "verdict": verdict,
+			"offline": offline, "strict": strict, "findings": report.Findings, "package_checks": pkgChecks,
 		}
 		b, _ := json.MarshalIndent(payload, "", "  ")
 		_, _ = fmt.Fprintln(stdout, string(b))
-	} else if !*quiet {
+	} else if !quiet {
 		if report.Allowed {
 			_, _ = fmt.Fprintln(stdout, "🎉 Verdict: ALLOWED. Safe to proceed inside sandbox.")
 		} else {

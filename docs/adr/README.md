@@ -6,7 +6,7 @@ This directory documents the key architectural decisions, microVM virtualization
 
 | ADR ID | Title | Status | Date | Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| **[ADR-0001](0001-ephemeral-microvm-hardware-isolation-libkrun.md)** | **Ephemeral MicroVM Hardware Isolation & Shadow Workspaces via libkrun** | `Accepted` | 2026-10-30 | `pkg/microvm`, `pkg/shadow` |
+| **[ADR-0001](0001-ephemeral-microvm-hardware-isolation-libkrun.md)** | **Ephemeral MicroVM Hardware Isolation & Shadow Workspaces via libkrun** | `Accepted` | 2026-10-30 | `internal/microvm`, `pkg/shadow` |
 
 ---
 

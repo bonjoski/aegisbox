@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bonjoski/aegisbox/internal/vmm"
 	ipcv1 "github.com/bonjoski/aegisbox/pkg/ipc/v1"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
 )
 
 var (

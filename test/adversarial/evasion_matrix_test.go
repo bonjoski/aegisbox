@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
-	"github.com/bonjoski/aegisbox/pkg/benchmark"
+	"github.com/bonjoski/aegisbox/internal/argus"
+	"github.com/bonjoski/aegisbox/internal/benchmark"
 )
 
 // TestEvasionMatrix_FullBenchmarkZeroEvasion ensures 100% detection and neutralization across all known attack vectors.

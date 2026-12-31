@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-30
-- **Component:** `pkg/microvm`, `pkg/shadow`
+- **Component:** `internal/microvm`, `pkg/shadow`
 - **Deciders:** Lead Virtualization Architect & Red-Team Range Engineer
 
 ---

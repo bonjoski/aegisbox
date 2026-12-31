@@ -4,7 +4,7 @@
 **Status:** Completed & Verified (Exit Gate Passed)  
 **Owner:** Security & Storage Engineering  
 **Dependencies:** Phase 1 (Daemon, IPC & MicroVM Lifecycle)  
-**Target Repositories/Packages:** `pkg/mcp`, `pkg/workspace`, `pkg/identity`, `pkg/argus`
+**Target Repositories/Packages:** `pkg/mcp`, `pkg/workspace`, `internal/identity`, `internal/argus`
 
 ---
 
@@ -141,7 +141,7 @@ rules:
      - Integrate `github.com/bonjoski/locksmith/pkg/protocol` and `pkg/locksmith`.
      - In-guest microVM requests credentials over vsock; host daemon checks out short-lived, ephemeral leases directly from the local Locksmith biometric vault.
      - Enforce zero ambient plaintext credentials: keys are held strictly in guest memory and cryptographically scrubbed upon exit.
-  2. Implement `pkg/identity/entropy.go`:
+  2. Implement `internal/identity/entropy.go`:
      - Push 256 bytes of cryptographically secure random bytes via `virtio-rng` immediately upon VM resume.
   3. **Argus AST Pre-Flight & Slopsquatting Gate:**
      - Connect `github.com/bonjoski/argus` AST parser (`mvdan.cc/sh`) to analyze all shell tool executions before microVM dispatch.
@@ -160,4 +160,4 @@ rules:
 | **CEL Rule Evaluation** | `<200 microseconds` per rule set | `go test -bench=BenchmarkCELEvaluation ./pkg/mcp` |
 | **Zero Host Contamination** | 0 bytes leaked / 100% host integrity | `go test -run=TestZeroContamination_OverlayFS ./pkg/workspace` |
 | **APFS Clonefile Speed** | `<50ms` shadow workspace creation | `go test -run=TestAPFSClonefileSpeed ./pkg/workspace` |
-| **Lockfile Tamper Detection** | 100% detection rate of modified hashes | `go test -run=TestLockfileTamper ./pkg/argus` |
+| **Lockfile Tamper Detection** | 100% detection rate of modified hashes | `go test -run=TestLockfileTamper ./internal/argus` |

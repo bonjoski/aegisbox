@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/adversarial"
+	"github.com/bonjoski/aegisbox/internal/adversarial"
 )
 
 func runTest(ctx context.Context, args []string) error {
@@ -49,10 +49,10 @@ func runTestRange(ctx context.Context, args []string) error {
 	}
 
 	cfg := adversarial.RangeConfig{
-		Scenario:            *scenario,
-		Strict:              *strict,
-		SprayRatePerMin:     *rate,
-		VelocityThresholdMs: time.Duration(*thresholdMs) * time.Millisecond,
+		Scenario:          *scenario,
+		Strict:            *strict,
+		SprayRatePerMin:   *rate,
+		VelocityThreshold: time.Duration(*thresholdMs) * time.Millisecond,
 	}
 
 	engine := adversarial.NewRangeEngine(cfg)

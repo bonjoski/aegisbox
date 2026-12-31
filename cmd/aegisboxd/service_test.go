@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -8,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bonjoski/aegisbox/internal/vmm"
 	"github.com/bonjoski/aegisbox/pkg/ipc"
 	ipcv1 "github.com/bonjoski/aegisbox/pkg/ipc/v1"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -113,7 +114,7 @@ func TestDaemonServer_StartAndStopVM(t *testing.T) {
 
 	// 3. Stop VM
 	stopResp, err := client.StopVM(ctx, &ipcv1.StopVMRequest{
-		VmId:               startResp.VmId,
+		VmId:              startResp.VmId,
 		DiscardCowOverlay: true,
 	})
 	if err != nil {
@@ -297,4 +298,47 @@ func TestSupervisor_StartVMDoesNotPanicAfterTeardownAndWarmPoolRace(t *testing.T
 	}()
 	sup2.TeardownAll(context.Background())
 	<-done
+}
+
+func TestServeDaemon_TeardownOnServerError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("skipping unix socket test on windows")
+	}
+
+	tempDir, err := os.MkdirTemp("", "agderr_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+
+	socketPath := filepath.Join(tempDir, "d.sock")
+	listener, err := ipc.ListenSecureIPC(socketPath)
+	if err != nil {
+		t.Fatalf("ListenSecureIPC: %v", err)
+	}
+	// Close listener immediately so server.Serve returns an error right away.
+	_ = listener.Close()
+
+	sup := NewSupervisor(vmm.NewLocalProcessDriver(), 2, 0)
+	if _, _, sErr := sup.StartVM(context.Background(), &ipcv1.StartVMRequest{
+		Profile:       "standard",
+		WorkspacePath: t.TempDir(),
+	}); sErr != nil {
+		t.Fatalf("StartVM: %v", sErr)
+	}
+
+	tokenStore := ipc.NewTokenStore(time.Hour)
+	server := ipc.NewServer(tokenStore)
+	var stderr bytes.Buffer
+
+	code := serveDaemon(context.Background(), daemonConfig{}, socketPath, listener, server, sup, &stderr)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 on server error, got %d (stderr=%s)", code, stderr.String())
+	}
+	if _, err := os.Stat(socketPath); !os.IsNotExist(err) {
+		t.Fatalf("expected socket %s to be unlinked during error teardown, stat err=%v", socketPath, err)
+	}
+	if !sup.shuttingDown {
+		t.Fatal("expected supervisor.TeardownAll to have been called on server error")
+	}
 }

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/epvp"
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/epvp"
+	"github.com/bonjoski/aegisbox/internal/ux"
 )
 
 func TestCLI_PolicyManifestAndValidate(t *testing.T) {

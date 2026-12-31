@@ -2,7 +2,7 @@
 
 > **Use Case ID:** `AEG-UC-10`  
 > **Target Audience:** AI Application Developers, Security Engineers, Platform Maintainers  
-> **Platform Engine:** `pkg/aivss` + `aegisbox aivss` + `aegisbox test --ai-safety` + `aegisbox benchmark --suite siren`
+> **Platform Engine:** `internal/aivss` + `aegisbox aivss` + `aegisbox test --ai-safety` + `aegisbox benchmark --suite siren`
 
 ---
 

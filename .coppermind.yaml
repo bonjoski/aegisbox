@@ -1,8 +1,8 @@
 scope: bonjoski/aegisbox
 paths:
-  pkg/microvm: bonjoski/aegisbox/microvm
-  pkg/vmm: bonjoski/aegisbox/vmm
-  pkg/aisafety: bonjoski/aegisbox/aisafety
-  pkg/learn: bonjoski/aegisbox/learn
+  internal/microvm: bonjoski/aegisbox/microvm
+  internal/vmm: bonjoski/aegisbox/vmm
+  internal/aisafety: bonjoski/aegisbox/aisafety
+  internal/learn: bonjoski/aegisbox/learn
   pkg/mcp: bonjoski/aegisbox/mcp
 require_test_proof: true

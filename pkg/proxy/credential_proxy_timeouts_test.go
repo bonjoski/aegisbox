@@ -39,7 +39,7 @@ func TestAdversarial_CredentialProxyCloseBeforeStart(t *testing.T) {
 		t.Fatalf("NewCredentialProxy: %v", err)
 	}
 	addr := p.listener.Addr().String()
-	if err := p.Close(); err != nil {
+	if err = p.Close(); err != nil {
 		t.Fatalf("Close before Start returned error: %v", err)
 	}
 	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
@@ -66,13 +66,14 @@ func TestAdversarial_CredentialProxyMaxHeaderAndSlowloris(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_, _ = conn.Write([]byte("POST /openai/v1/chat/completions HTTP/1.1\r\nHost: " + p.addr + "\r\n"))
 	_ = conn.SetReadDeadline(time.Now().Add(600 * time.Millisecond))
 	buf := make([]byte, 64)
-	if _, err := conn.Read(buf); err == nil {
+	var ne net.Error
+	if _, err = conn.Read(buf); err == nil {
 		t.Fatal("expected stalled header connection to be closed")
-	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+	} else if errors.As(err, &ne) && ne.Timeout() {
 		t.Fatalf("Slowloris connection was not dropped by ReadHeaderTimeout: %v", err)
 	}
 
@@ -81,7 +82,7 @@ func TestAdversarial_CredentialProxyMaxHeaderAndSlowloris(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hConn.Close()
+	defer func() { _ = hConn.Close() }()
 	_, _ = hConn.Write([]byte("GET / HTTP/1.1\r\nHost: " + p.addr + "\r\nX-Pad: " + strings.Repeat("P", 70*1024) + "\r\n\r\n"))
 	_ = hConn.SetReadDeadline(time.Now().Add(time.Second))
 	statusLine, err := bufio.NewReader(hConn).ReadString('\n')

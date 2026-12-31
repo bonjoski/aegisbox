@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
+	"github.com/bonjoski/aegisbox/internal/argus"
+	"github.com/bonjoski/aegisbox/internal/netgate"
+	"github.com/bonjoski/aegisbox/internal/telemetry"
 	"github.com/bonjoski/aegisbox/pkg/mcp"
-	"github.com/bonjoski/aegisbox/pkg/netgate"
-	"github.com/bonjoski/aegisbox/pkg/telemetry"
 	"github.com/bonjoski/aegisbox/pkg/workspace"
 )
 

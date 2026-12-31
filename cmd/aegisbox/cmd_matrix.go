@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/bonjoski/aegisbox/pkg/matrix"
+	"github.com/bonjoski/aegisbox/internal/matrix"
 )
 
 func runMatrix(ctx context.Context, args []string) error {

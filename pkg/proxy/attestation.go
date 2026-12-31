@@ -30,11 +30,11 @@ func HashFile(path string) (string, error) {
 		return "", errors.New("attestation: empty file path")
 	}
 
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: validated/confined file path
 	if err != nil {
 		return "", fmt.Errorf("attestation: failed to open file %q: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha512.New()
 	if _, err := io.Copy(h, f); err != nil {

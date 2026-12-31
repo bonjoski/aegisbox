@@ -3,7 +3,7 @@ package fuzz
 import (
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/argus"
+	"github.com/bonjoski/aegisbox/internal/argus"
 )
 
 // FuzzLockfileParsers fuzzes all lockfile parsing engines with random byte sequences.

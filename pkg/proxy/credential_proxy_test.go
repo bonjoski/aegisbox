@@ -67,7 +67,7 @@ func TestCredentialProxy_AuthAndTokenSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	// 1. Invariant: SandboxEnv NEVER exposes the real secret
@@ -87,7 +87,7 @@ func TestCredentialProxy_AuthAndTokenSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("healthz request failed: %v", err)
 	}
-	defer healthResp.Body.Close()
+	defer func() { _ = healthResp.Body.Close() }()
 	if healthResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK from healthz, got %d", healthResp.StatusCode)
 	}
@@ -99,7 +99,7 @@ func TestCredentialProxy_AuthAndTokenSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unauthorized request error: %v", err)
 	}
-	defer unauthResp.Body.Close()
+	defer func() { _ = unauthResp.Body.Close() }()
 	if unauthResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 Unauthorized for invalid proxy token, got: %d", unauthResp.StatusCode)
 	}
@@ -145,7 +145,7 @@ func TestCredentialProxy_GeminiRoundTrip_HeaderAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	proxyToken := p.ProxyToken()
@@ -167,7 +167,7 @@ func TestCredentialProxy_GeminiRoundTrip_HeaderAndQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -233,7 +233,7 @@ func TestCredentialProxy_OpenAIRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	proxyToken := p.ProxyToken()
@@ -250,7 +250,7 @@ func TestCredentialProxy_OpenAIRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
@@ -292,7 +292,7 @@ func TestCredentialProxy_HopByHopAndStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	req, _ := http.NewRequest("POST", p.BaseURL()+"/anthropic/v1/messages", strings.NewReader(`{}`))
@@ -302,7 +302,7 @@ func TestCredentialProxy_HopByHopAndStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("streaming request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	// Verify hop-by-hop headers were stripped
 	if resp.Header.Get("Connection") != "" {
@@ -331,7 +331,7 @@ func TestCredentialProxy_MultiProviderRouting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 
 	env := p.SandboxEnv()
 	if env[proxy.EnvAnthropicAPIKey] != p.ProxyToken() {
@@ -391,7 +391,7 @@ func TestCredentialProxy_CustomRouteMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	// 1. Verify SandboxEnv()
@@ -416,7 +416,7 @@ func TestCredentialProxy_CustomRouteMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request to custom route failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -467,7 +467,7 @@ func TestCredentialProxy_CustomRoute_LocalHTTPScheme(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	reqURL := p.BaseURL() + "/route/ollama-api-key/generate"
@@ -478,7 +478,7 @@ func TestCredentialProxy_CustomRoute_LocalHTTPScheme(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if interceptedScheme != "http" {
 		t.Errorf("expected scheme http, got: %s", interceptedScheme)
@@ -503,7 +503,7 @@ func TestCredentialProxy_ExpandedCatalog_MistralAndGroq(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 
 	env := p.SandboxEnv()
 	if env["MISTRAL_API_KEY"] != p.ProxyToken() {
@@ -554,7 +554,7 @@ func TestCredentialProxy_CustomHeader_BearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	// Sandboxed client sends custom header with dummy token
@@ -566,7 +566,7 @@ func TestCredentialProxy_CustomHeader_BearerToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -609,7 +609,7 @@ func TestCredentialProxy_CustomHeader_InlineAtSyntax(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	reqURL := p.BaseURL() + "/route/azure-openai-key/deployments/gpt4/chat"
@@ -620,7 +620,7 @@ func TestCredentialProxy_CustomHeader_InlineAtSyntax(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -659,7 +659,7 @@ func TestCredentialProxy_CustomHeader_FragmentSyntax(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	reqURL := p.BaseURL() + "/route/databricks-token/2.0/clusters"
@@ -670,7 +670,7 @@ func TestCredentialProxy_CustomHeader_FragmentSyntax(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -705,7 +705,7 @@ func TestCredentialProxy_AnthropicAuthToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	sandboxEnv := p.SandboxEnv()
@@ -725,7 +725,7 @@ func TestCredentialProxy_AnthropicAuthToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -760,7 +760,7 @@ func TestCredentialProxy_PortkeyGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create proxy: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 	p.Start()
 
 	sandboxEnv := p.SandboxEnv()
@@ -776,7 +776,7 @@ func TestCredentialProxy_PortkeyGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got: %d", resp.StatusCode)
@@ -786,5 +786,3 @@ func TestCredentialProxy_PortkeyGateway(t *testing.T) {
 		t.Errorf("expected %q, got: %q", realPortkeyKey, interceptedPortkeyHeader)
 	}
 }
-
-

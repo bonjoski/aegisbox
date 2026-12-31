@@ -3,7 +3,7 @@ package fuzz
 import (
 	"testing"
 
-	"github.com/bonjoski/aegisbox/pkg/netgate"
+	"github.com/bonjoski/aegisbox/internal/netgate"
 )
 
 // FuzzDNSProxyDomainEvaluation fuzzes domain evaluation against tunneling payloads and malicious strings.

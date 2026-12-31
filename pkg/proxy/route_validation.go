@@ -155,22 +155,22 @@ func parseRouteIP(host string) (netip.Addr, bool) {
 		if vals[0] > 0xffffffff {
 			return netip.Addr{}, false
 		}
-		ip32 = uint32(vals[0])
+		ip32 = uint32(vals[0]) //nolint:gosec // G115: bounded integer conversion
 	case 2:
 		if vals[0] > 0xff || vals[1] > 0xffffff {
 			return netip.Addr{}, false
 		}
-		ip32 = uint32((vals[0] << 24) | vals[1])
+		ip32 = uint32((vals[0] << 24) | vals[1]) //nolint:gosec // G115: bounded integer conversion
 	case 3:
 		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
 			return netip.Addr{}, false
 		}
-		ip32 = uint32((vals[0] << 24) | (vals[1] << 16) | vals[2])
+		ip32 = uint32((vals[0] << 24) | (vals[1] << 16) | vals[2]) //nolint:gosec // G115: bounded integer conversion
 	case 4:
 		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xff || vals[3] > 0xff {
 			return netip.Addr{}, false
 		}
-		ip32 = uint32((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3])
+		ip32 = uint32((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3]) //nolint:gosec // G115: bounded integer conversion
 	}
 	var b [4]byte
 	binary.BigEndian.PutUint32(b[:], ip32)

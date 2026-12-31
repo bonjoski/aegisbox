@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bonjoski/aegisbox/pkg/netgate"
+	"github.com/bonjoski/aegisbox/internal/netgate"
 )
 
 var reValidHelperAnchorID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)

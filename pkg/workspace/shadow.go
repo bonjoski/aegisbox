@@ -20,9 +20,9 @@ const (
 
 // ShadowConfig defines configuration for an isolated workspace session.
 type ShadowConfig struct {
-	BaseDir      string        `json:"base_dir"`
-	Mode         ShadowMode    `json:"mode"`
-	MaskPatterns []string      `json:"mask_patterns"`
+	BaseDir      string            `json:"base_dir"`
+	Mode         ShadowMode        `json:"mode"`
+	MaskPatterns []string          `json:"mask_patterns"`
 	SyntheticEnv map[string]string `json:"synthetic_env,omitempty"`
 	InjectFiles  map[string]string `json:"inject_files,omitempty"`
 	ReadOnlyGit  bool              `json:"read_only_git"`
@@ -45,12 +45,12 @@ type ForceApplier interface {
 
 // DiffReport summarizes all changes made inside the shadow session.
 type DiffReport struct {
-	SessionID   string    `json:"session_id"`
-	GeneratedAt time.Time `json:"generated_at"`
-	FilesAdded  []string  `json:"files_added"`
-	FilesModified []string `json:"files_modified"`
-	FilesDeleted []string `json:"files_deleted"`
-	RawDiff     string    `json:"raw_diff,omitempty"`
+	SessionID     string    `json:"session_id"`
+	GeneratedAt   time.Time `json:"generated_at"`
+	FilesAdded    []string  `json:"files_added"`
+	FilesModified []string  `json:"files_modified"`
+	FilesDeleted  []string  `json:"files_deleted"`
+	RawDiff       string    `json:"raw_diff,omitempty"`
 }
 
 // WorkspaceManager creates and tracks ephemeral shadow workspaces.
@@ -71,7 +71,6 @@ func NewWorkspaceManager(sessionsDir string) (*WorkspaceManager, error) {
 			sessionsDir = filepath.Join(home, ".aegisbox", "sessions")
 		}
 	}
-
 
 	if err := os.MkdirAll(sessionsDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create sessions directory %q: %w", sessionsDir, err)

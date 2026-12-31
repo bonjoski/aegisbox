@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"errors"
 	"sync"
 	"testing"
 )
@@ -35,7 +36,7 @@ func TestSPSCSharedMemoryRing_BasicWriteRead(t *testing.T) {
 
 	// Buffer should now be empty
 	_, err = ring.ReadPayload()
-	if err != ErrBufferEmpty {
+	if !errors.Is(err, ErrBufferEmpty) {
 		t.Errorf("expected ErrBufferEmpty, got %v", err)
 	}
 }
@@ -98,7 +99,7 @@ func TestSPSCSharedMemoryRing_ConcurrentProducerConsumer(t *testing.T) {
 				if err == nil {
 					break
 				}
-				if err != ErrBufferFull {
+				if !errors.Is(err, ErrBufferFull) {
 					t.Errorf("unexpected write error: %v", err)
 					return
 				}
@@ -119,7 +120,7 @@ func TestSPSCSharedMemoryRing_ConcurrentProducerConsumer(t *testing.T) {
 					}
 					break
 				}
-				if err != ErrBufferEmpty {
+				if !errors.Is(err, ErrBufferEmpty) {
 					t.Errorf("unexpected read error: %v", err)
 					return
 				}

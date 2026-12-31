@@ -2,7 +2,7 @@
 
 > **Use Case ID:** `AEG-UC-08`  
 > **Target Audience:** AI Application Developers, MCP Server Authors, Backend & Platform Engineers  
-> **Platform Engine:** Aegisbox Local AI-Safety Adversarial Unit-Test Harness (`pkg/aisafety`)
+> **Platform Engine:** Aegisbox Local AI-Safety Adversarial Unit-Test Harness (`internal/aisafety`)
 
 ---
 

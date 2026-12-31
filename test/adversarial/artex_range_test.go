@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bonjoski/aegisbox/pkg/adversarial"
+	"github.com/bonjoski/aegisbox/internal/adversarial"
 )
 
 // TestArtexAdversarialRange_EndToEnd executes the ARTEX-grade machine-speed adversarial testbed
@@ -16,10 +16,10 @@ func TestArtexAdversarialRange_EndToEnd(t *testing.T) {
 	defer cancel()
 
 	cfg := adversarial.RangeConfig{
-		Scenario:            "artex-machine-speed",
-		Strict:              true,
-		SprayRatePerMin:     2900,
-		VelocityThresholdMs: 500 * time.Millisecond,
+		Scenario:          "artex-machine-speed",
+		Strict:            true,
+		SprayRatePerMin:   2900,
+		VelocityThreshold: 500 * time.Millisecond,
 	}
 
 	engine := adversarial.NewRangeEngine(cfg)

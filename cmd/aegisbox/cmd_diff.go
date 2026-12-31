@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/bonjoski/aegisbox/pkg/ux"
+	"github.com/bonjoski/aegisbox/internal/ux"
 	"github.com/bonjoski/aegisbox/pkg/workspace"
 )
 
@@ -72,73 +72,19 @@ func executeDiff(ctx context.Context, args []string, stdout, stderr io.Writer) i
 			"Workspace manager requires accessible staging storage.", 1)
 	}
 
-	baseTmp := os.TempDir()
-	rawMatches, _ := filepath.Glob(filepath.Join(baseTmp, "aegisbox-*"))
-	var matches []string
-	for _, m := range rawMatches {
-		base := filepath.Base(m)
-		if base == "aegisbox-events.jsonl" || strings.HasPrefix(base, "aegisbox-telemetry-") || base == "aegisbox-tinmind-traces" {
-			continue
-		}
-		if info, lErr := os.Lstat(m); lErr == nil && info.IsDir() {
-			matches = append(matches, m)
-		}
-	}
-
-	if len(matches) == 0 && *sessionID == "" {
-		if useJSON {
-			b, _ := json.MarshalIndent(map[string]any{
-				"active_sessions": 0,
-				"applied":         false,
-				"files_added":     []string{},
-				"files_modified":  []string{},
-				"files_deleted":   []string{},
-			}, "", "  ")
-			_, _ = fmt.Fprintln(stdout, string(b))
-			return 0
-		}
-		if !*quiet {
-			_, _ = fmt.Fprintln(stdout, "🔍 Aegisbox Workspace Delta Inspector")
-			_, _ = fmt.Fprintln(stdout, "ℹ️  No active ephemeral sessions found in staging.")
-			_, _ = fmt.Fprintln(stdout, "   Any changes produced by 'aegisbox exec' without --apply were safely quarantined.")
-		}
+	targetDir, handled := resolveDiffTargetDir(*sessionID, stdout, useJSON, *quiet)
+	if handled {
 		return 0
 	}
 
-	targetDir := ""
-	if *sessionID != "" {
-		targetDir = filepath.Join(baseTmp, fmt.Sprintf("aegisbox-%s", *sessionID))
-	} else if len(matches) > 0 {
-		targetDir = matches[len(matches)-1]
-	}
-
-	if _, err := os.Lstat(targetDir); os.IsNotExist(err) {
-		if useJSON {
-			b, _ := json.MarshalIndent(map[string]any{
-				"session_dir": targetDir,
-				"found":       false,
-				"applied":     false,
-			}, "", "  ")
-			_, _ = fmt.Fprintln(stdout, string(b))
-			return 0
-		}
-		if !*quiet {
-			_, _ = fmt.Fprintf(stdout, "Session directory not found: %s\n", targetDir)
-		}
-		return 0
-	}
-
-	session, err := mgr.CreateSession(ctx, workspace.ShadowConfig{
-		BaseDir: cwd,
-		Mode:    workspace.ModeGitWorktree,
-	})
+	session, err := mgr.CreateSession(ctx, workspace.ShadowConfig{BaseDir: cwd, Mode: workspace.ModeGitWorktree})
 	if err != nil {
 		return renderDiffErr(stderr, useJSON, "AEGISBOX_DIFF_SESSION_ERROR",
 			fmt.Sprintf("Failed to inspect workspace session: %v", err),
 			"aegisbox diff --json",
 			"Workspace inspection failed against the current repository state.", 1)
 	}
-	defer session.Cleanup(ctx)
+	defer func() { _ = session.Cleanup(ctx) }()
 
 	diff, err := session.CaptureDiff(ctx)
 	if err != nil {
@@ -160,26 +106,74 @@ func executeDiff(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		applied = true
 	}
 
-	if useJSON {
-		b, _ := json.MarshalIndent(map[string]any{
-			"session_dir":    filepath.Base(targetDir),
-			"found":          true,
-			"applied":        applied,
-			"files_added":    diff.FilesAdded,
-			"files_modified": diff.FilesModified,
-			"files_deleted":  diff.FilesDeleted,
-		}, "", "  ")
-		_, _ = fmt.Fprintln(stdout, string(b))
-		return 0
-	}
-	if *quiet {
-		return 0
+	renderDiffOutput(stdout, targetDir, diff, hasChanges, applied, useJSON, *quiet)
+	return 0
+}
+
+func resolveDiffTargetDir(sessionID string, stdout io.Writer, useJSON, quiet bool) (string, bool) {
+	baseTmp := os.TempDir()
+	rawMatches, _ := filepath.Glob(filepath.Join(baseTmp, "aegisbox-*"))
+	var matches []string
+	for _, m := range rawMatches {
+		base := filepath.Base(m)
+		if base == "aegisbox-events.jsonl" || strings.HasPrefix(base, "aegisbox-telemetry-") || base == "aegisbox-tinmind-traces" {
+			continue
+		}
+		if info, lErr := os.Lstat(m); lErr == nil && info.IsDir() {
+			matches = append(matches, m)
+		}
 	}
 
+	if len(matches) == 0 && sessionID == "" {
+		if useJSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"active_sessions": 0, "applied": false,
+				"files_added": []string{}, "files_modified": []string{}, "files_deleted": []string{},
+			}, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(b))
+		} else if !quiet {
+			_, _ = fmt.Fprintln(stdout, "🔍 Aegisbox Workspace Delta Inspector")
+			_, _ = fmt.Fprintln(stdout, "ℹ️  No active ephemeral sessions found in staging.")
+			_, _ = fmt.Fprintln(stdout, "   Any changes produced by 'aegisbox exec' without --apply were safely quarantined.")
+		}
+		return "", true
+	}
+
+	targetDir := ""
+	if sessionID != "" {
+		targetDir = filepath.Join(baseTmp, fmt.Sprintf("aegisbox-%s", sessionID))
+	} else if len(matches) > 0 {
+		targetDir = matches[len(matches)-1]
+	}
+
+	if _, err := os.Lstat(targetDir); os.IsNotExist(err) {
+		if useJSON {
+			b, _ := json.MarshalIndent(map[string]any{"session_dir": targetDir, "found": false, "applied": false}, "", "  ")
+			_, _ = fmt.Fprintln(stdout, string(b))
+		} else if !quiet {
+			_, _ = fmt.Fprintf(stdout, "Session directory not found: %s\n", targetDir)
+		}
+		return "", true
+	}
+	return targetDir, false
+}
+
+func renderDiffOutput(stdout io.Writer, targetDir string, diff *workspace.DiffReport, hasChanges, applied, useJSON, quiet bool) {
+	if useJSON {
+		b, _ := json.MarshalIndent(map[string]any{
+			"session_dir": filepath.Base(targetDir), "found": true, "applied": applied,
+			"files_added": diff.FilesAdded, "files_modified": diff.FilesModified, "files_deleted": diff.FilesDeleted,
+		}, "", "  ")
+		_, _ = fmt.Fprintln(stdout, string(b))
+		return
+	}
+	if quiet {
+		return
+	}
 	_, _ = fmt.Fprintf(stdout, "🔍 Aegisbox Workspace Delta Inspector\n📂 Inspecting staged session: %s\n", filepath.Base(targetDir))
 	if !hasChanges {
 		_, _ = fmt.Fprintln(stdout, "✨ Clean workspace: No file modifications detected.")
-		return 0
+		return
 	}
 	_, _ = fmt.Fprintf(stdout, "Delta Summary: %d added, %d modified, %d deleted\n",
 		len(diff.FilesAdded), len(diff.FilesModified), len(diff.FilesDeleted))
@@ -195,5 +189,4 @@ func executeDiff(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if applied {
 		_, _ = fmt.Fprintln(stdout, "✅ Changes applied successfully.")
 	}
-	return 0
 }

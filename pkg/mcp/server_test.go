@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bonjoski/aegisbox/internal/vmm"
 	"github.com/bonjoski/aegisbox/pkg/mcp"
-	"github.com/bonjoski/aegisbox/pkg/vmm"
 )
 
 func TestMCPServer_InitializeAndListTools(t *testing.T) {

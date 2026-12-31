@@ -4,7 +4,7 @@
 **Status:** ✅ COMPLETED & VERIFIED (Weeks 1–4 Delivered)  
 **Owner:** Core Systems Engineering  
 **Dependencies:** None (Foundational Phase)  
-**Target Repositories/Packages:** `cmd/aegisboxd`, `cmd/aegisbox-netd`, `pkg/ipc`, `pkg/vmm`
+**Target Repositories/Packages:** `cmd/aegisboxd`, `cmd/aegisbox-netd`, `pkg/ipc`, `internal/vmm`
 
 ---
 
@@ -191,7 +191,7 @@ message VMConsoleChunk {
   4. Run microVM cold-start benchmarks across all platforms.
 * **Verification Command:**
   ```bash
-  go test -v -bench=BenchmarkVMBoot -benchtime=50x ./pkg/vmm/...
+  go test -v -bench=BenchmarkVMBoot -benchtime=50x ./internal/vmm/...
   ```
 
 ---
@@ -200,8 +200,8 @@ message VMConsoleChunk {
 
 | Test Case | Target / Threshold | Command / Verification |
 | :--- | :--- | :--- |
-| **Linux Boot Latency** | `<30ms` (cold start from snapshot pool) | `go test -run=TestSnapshotPoolLatency_Linux -v ./pkg/vmm` |
-| **macOS Boot Latency** | `<80ms` (Apple VZ unpause) | `go test -run=TestSnapshotPoolLatency_Darwin -v ./pkg/vmm` |
-| **Windows Boot Latency** | `<80ms` (HCS utility VM unpause) | `go test -run=TestSnapshotPoolLatency_Windows -v ./pkg/vmm` |
+| **Linux Boot Latency** | `<30ms` (cold start from snapshot pool) | `go test -run=TestSnapshotPoolLatency_Linux -v ./internal/vmm` |
+| **macOS Boot Latency** | `<80ms` (Apple VZ unpause) | `go test -run=TestSnapshotPoolLatency_Darwin -v ./internal/vmm` |
+| **Windows Boot Latency** | `<80ms` (HCS utility VM unpause) | `go test -run=TestSnapshotPoolLatency_Windows -v ./internal/vmm` |
 | **IPC Round-Trip** | `<2ms` overhead | `go test -bench=BenchmarkIPCRoundtrip ./pkg/ipc` |
 | **Cross-User Rejection** | 100% blocked | Socket connection test under secondary UID fails with `EACCES`. |

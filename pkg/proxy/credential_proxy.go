@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bonjoski/kit/redact"
 )
 
 // Standard environment variable names for common LLM credentials
@@ -54,8 +56,8 @@ type CredentialProxy struct {
 	sessionID  string
 	listener   net.Listener
 	server     *http.Server
-	proxyToken string
-	secrets    map[string]string
+	proxyToken redact.Secret[string]
+	secrets    map[string]redact.Secret[string]
 	routes     []*ProviderSpec
 	addr       string
 	client     *http.Client
@@ -91,12 +93,13 @@ func NewCredentialProxyContext(ctx context.Context, cfg Config) (*CredentialProx
 		return nil, fmt.Errorf("failed to bind loopback credential proxy: %w", err)
 	}
 
-	cleanSecrets := make(map[string]string)
+	cleanSecrets := make(map[string]redact.Secret[string])
 	for k, v := range cfg.HostSecrets {
 		if v != "" {
+			sec := redact.NewSecret(v)
 			normalized := strings.ToUpper(strings.ReplaceAll(k, "-", "_"))
-			cleanSecrets[normalized] = v
-			cleanSecrets[k] = v
+			cleanSecrets[normalized] = sec
+			cleanSecrets[k] = sec
 		}
 	}
 
@@ -136,7 +139,7 @@ func NewCredentialProxyContext(ctx context.Context, cfg Config) (*CredentialProx
 	p := &CredentialProxy{
 		sessionID:  cfg.SessionID,
 		listener:   ln,
-		proxyToken: token,
+		proxyToken: redact.NewSecret(token),
 		secrets:    cleanSecrets,
 		routes:     activeRoutes,
 		addr:       ln.Addr().String(),
@@ -219,7 +222,7 @@ func (p *CredentialProxy) BaseURL() string {
 
 // ProxyToken returns the ephemeral authorization token required for sandbox requests.
 func (p *CredentialProxy) ProxyToken() string {
-	return p.proxyToken
+	return p.proxyToken.Reveal()
 }
 
 // RequestCount returns the total number of proxied requests handled.
@@ -237,8 +240,9 @@ func (p *CredentialProxy) SandboxEnv() map[string]string {
 	baseURL := p.BaseURL()
 
 	// 1. Substitute dummy tokens for all active secrets
+	proxyTok := p.proxyToken.Reveal()
 	for secretKey := range p.secrets {
-		env[secretKey] = p.proxyToken
+		env[secretKey] = proxyTok
 	}
 
 	// 2. Set up provider-specific base URL redirects for active secrets
@@ -269,7 +273,7 @@ func (p *CredentialProxy) SandboxEnv() map[string]string {
 }
 
 func (p *CredentialProxy) tokenMatches(candidate string) bool {
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(p.proxyToken)) == 1
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(p.proxyToken.Reveal())) == 1
 }
 
 func (p *CredentialProxy) authenticateRequest(r *http.Request) bool {
@@ -316,12 +320,12 @@ func (p *CredentialProxy) authenticateRequest(r *http.Request) bool {
 
 func (p *CredentialProxy) lookupSecret(spec *ProviderSpec) string {
 	for _, ek := range spec.EnvKeys {
-		if val := p.secrets[ek]; val != "" {
-			return val
+		if sec, ok := p.secrets[ek]; ok && !sec.IsEmpty() {
+			return sec.Reveal()
 		}
 		norm := strings.ToUpper(strings.ReplaceAll(ek, "-", "_"))
-		if val := p.secrets[norm]; val != "" {
-			return val
+		if sec, ok := p.secrets[norm]; ok && !sec.IsEmpty() {
+			return sec.Reveal()
 		}
 	}
 	return ""
@@ -425,15 +429,15 @@ func (p *CredentialProxy) resolveFallbackRoute(path string, route *resolvedProxy
 	switch {
 	case strings.HasPrefix(path, "/v1/messages") || strings.HasPrefix(path, "/v1/complete"):
 		route.targetHost, route.targetPath, route.authHeader, route.authStyle = "api.anthropic.com", path, "x-api-key", AuthStyleHeader
-		route.realSecret = p.secrets[EnvAnthropicAPIKey]
+		route.realSecret = p.secrets[EnvAnthropicAPIKey].Reveal()
 	case strings.HasPrefix(path, "/v1/chat") || strings.HasPrefix(path, "/v1/models") || strings.HasPrefix(path, "/v1/embeddings"):
 		route.targetHost, route.targetPath, route.authHeader, route.authStyle = "api.openai.com", path, "Authorization", AuthStyleBearer
-		route.realSecret = p.secrets[EnvOpenAIAPIKey]
+		route.realSecret = p.secrets[EnvOpenAIAPIKey].Reveal()
 	case strings.HasPrefix(path, "/v1beta") || strings.HasPrefix(path, "/v1alpha"):
 		route.targetHost, route.targetPath, route.authHeader, route.authStyle = "generativelanguage.googleapis.com", path, "x-goog-api-key", AuthStyleQueryKey
-		route.realSecret = p.secrets[EnvGeminiAPIKey]
+		route.realSecret = p.secrets[EnvGeminiAPIKey].Reveal()
 		if route.realSecret == "" {
-			route.realSecret = p.secrets[EnvGoogleAPIKey]
+			route.realSecret = p.secrets[EnvGoogleAPIKey].Reveal()
 		}
 	default:
 		if len(p.secrets) != 1 {
@@ -461,7 +465,7 @@ func (p *CredentialProxy) buildUpstreamRequest(w http.ResponseWriter, r *http.Re
 	}
 	if upstreamURL.RawQuery != "" {
 		q := upstreamURL.Query()
-		if q.Get("key") == p.proxyToken {
+		if q.Get("key") == p.proxyToken.Reveal() {
 			if route.authStyle == AuthStyleQueryKey {
 				q.Set("key", route.realSecret)
 			} else {
@@ -511,7 +515,7 @@ func (p *CredentialProxy) buildUpstreamRequest(w http.ResponseWriter, r *http.Re
 		outReq.Header.Set(route.authHeader, route.realSecret)
 	}
 	if route.matchedSpec != nil && route.matchedSpec.ID == "anthropic" {
-		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || p.secrets[EnvAnthropicAuthToken] != "" {
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || !p.secrets[EnvAnthropicAuthToken].IsEmpty() {
 			outReq.Header.Set("Authorization", "Bearer "+route.realSecret)
 		}
 	}

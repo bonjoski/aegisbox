@@ -698,14 +698,16 @@ aegisbox diff
 ### IDE Model Context Protocol (MCP) Server
 Launch the standard JSON-RPC 2.0 server over stdio for IDE agents:
 ```bash
-# Start server
-aegisbox mcp
+# Start server (logs strictly on stderr)
+aegisbox mcp [--allow-degraded-local] [--log-format json|text] [--log-level debug|info|warn|error]
 
 # Generate configuration snippet for your IDE
 aegisbox mcp config cursor
 aegisbox mcp config claude
 aegisbox mcp config antigravity
 ```
+
+Daemon binaries (`aegisboxd`, `aegisbox-netd`, `aegisbox-spiffe-agent`) also support `--log-format=json|text` (default: `json`) and `--log-level=debug|info|warn|error` (default: `info`) on `stderr`.
 
 ---
 

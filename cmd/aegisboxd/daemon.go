@@ -5,10 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/bonjoski/aegisbox/internal/telemetry"
@@ -16,6 +17,7 @@ import (
 	"github.com/bonjoski/aegisbox/pkg/ipc"
 	"github.com/bonjoski/aegisbox/pkg/version"
 	"github.com/bonjoski/aegisbox/pkg/workspace"
+	"github.com/bonjoski/kit/logging"
 )
 
 type daemonConfig struct {
@@ -25,6 +27,35 @@ type daemonConfig struct {
 	version            bool
 	foreground         bool
 	allowDegradedLocal bool
+	logFormat          string
+	logLevel           string
+	parsedLevel        slog.Level
+}
+
+func parseLogFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "json":
+		return "json", nil
+	case "text":
+		return "text", nil
+	default:
+		return "", fmt.Errorf("invalid --log-format %q (must be json or text)", raw)
+	}
+}
+
+func parseLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (must be debug, info, warn, or error)", raw)
+	}
 }
 
 func parseDaemonFlags(args []string, stderr io.Writer) (daemonConfig, int) {
@@ -37,9 +68,23 @@ func parseDaemonFlags(args []string, stderr io.Writer) (daemonConfig, int) {
 	fs.BoolVar(&cfg.version, "version", false, "Print daemon version and exit")
 	fs.BoolVar(&cfg.foreground, "foreground", false, "Run daemon in foreground with verbose standard logging")
 	fs.BoolVar(&cfg.allowDegradedLocal, "allow-degraded-local", false, "Explicitly permit degraded host-OS sandbox fallback when hardware hypervisor is unavailable")
+	fs.StringVar(&cfg.logFormat, "log-format", "json", "Structured log format on stderr (json or text)")
+	fs.StringVar(&cfg.logLevel, "log-level", "info", "Minimum log level (debug, info, warn, or error)")
 	if err := fs.Parse(args); err != nil {
 		return cfg, 2
 	}
+	fmtVal, err := parseLogFormat(cfg.logFormat)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisboxd: %v\n", err)
+		return cfg, 2
+	}
+	lvlVal, err := parseLogLevel(cfg.logLevel)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisboxd: %v\n", err)
+		return cfg, 2
+	}
+	cfg.logFormat = fmtVal
+	cfg.parsedLevel = lvlVal
 	return cfg, 0
 }
 
@@ -49,7 +94,7 @@ func initDaemonDriver(ctx context.Context, cfg daemonConfig) (vmm.HypervisorDriv
 		if !cfg.allowDegradedLocal {
 			return nil, fmt.Errorf("hardware hypervisor prerequisites unavailable (refusing silent downgrade; pass --allow-degraded-local to explicitly opt into degraded host confinement): %w", err)
 		}
-		log.Printf("[WARN] Hardware hypervisor not available (%v); using degraded local sandbox driver (--allow-degraded-local).", err)
+		slog.Warn("Hardware hypervisor not available; using degraded local sandbox driver (--allow-degraded-local)", "error", err)
 		localDriver := vmm.NewLocalProcessDriver()
 		if lErr := localDriver.VerifyPrerequisites(ctx); lErr != nil {
 			return nil, fmt.Errorf("degraded local sandbox prerequisites also unavailable: %w", lErr)
@@ -57,7 +102,7 @@ func initDaemonDriver(ctx context.Context, cfg daemonConfig) (vmm.HypervisorDriv
 		return localDriver, nil
 	}
 	if cfg.foreground {
-		log.Printf("[INFO] Hypervisor driver initialized: %s", driver.Name())
+		slog.Info("Hypervisor driver initialized", "driver", driver.Name())
 	}
 	return driver, nil
 }
@@ -73,22 +118,28 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 
+	slog.SetDefault(logging.NewLogger(logging.Config{
+		Format: cfg.logFormat,
+		Level:  cfg.parsedLevel,
+		Writer: stderr,
+	}))
+
 	socketPath := cfg.socketPath
 	if socketPath == "" {
 		var err error
 		socketPath, err = ipc.DefaultSocketPath()
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "[FATAL] Failed to determine default socket path: %v\n", err)
+			slog.Error("Failed to determine default socket path", "error", err)
 			return 1
 		}
 	}
 	if cfg.foreground {
-		log.Printf("[INFO] Initializing aegisboxd %s...", daemonVersion)
+		slog.Info("Initializing aegisboxd", "version", daemonVersion)
 	}
 
 	driver, err := initDaemonDriver(ctx, cfg)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "[FATAL] %v\n", err)
+		slog.Error("Failed to initialize daemon driver", "error", err)
 		return 1
 	}
 
@@ -99,7 +150,7 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 
 	listener, err := ipc.ListenSecureIPC(socketPath)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "[FATAL] Failed to bind secure IPC listener: %v\n", err)
+		slog.Error("Failed to bind secure IPC listener", "error", err)
 		return 1
 	}
 	defer func() { _ = listener.Close() }()
@@ -107,10 +158,10 @@ func runDaemon(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	return serveDaemon(ctx, cfg, socketPath, listener, server, supervisor, stderr)
 }
 
-func serveDaemon(ctx context.Context, cfg daemonConfig, socketPath string, listener net.Listener, server *ipc.Server, supervisor *Supervisor, stderr io.Writer) int {
+func serveDaemon(ctx context.Context, cfg daemonConfig, socketPath string, listener net.Listener, server *ipc.Server, supervisor *Supervisor, _ io.Writer) int {
 	argusListener := telemetry.NewArgusListener("", nil)
 	if err := argusListener.Start(); err != nil && cfg.foreground { //nolint:contextcheck // daemon-lifetime listener
-		log.Printf("[WARN] Argus telemetry listener failed to bind: %v", err)
+		slog.Warn("Argus telemetry listener failed to bind", "error", err)
 	}
 
 	go func() {
@@ -119,7 +170,7 @@ func serveDaemon(ctx context.Context, cfg daemonConfig, socketPath string, liste
 	}()
 
 	if cfg.foreground {
-		log.Printf("[INFO] aegisboxd listening on %s (mode 0600, UID validated)", socketPath)
+		slog.Info("aegisboxd listening", "socket_path", socketPath, "mode", "0600", "uid_validated", true)
 	}
 
 	serverErr := make(chan error, 1)
@@ -131,10 +182,10 @@ func serveDaemon(ctx context.Context, cfg daemonConfig, socketPath string, liste
 
 	exitCode := 0
 	if err := waitForSignalOrError(ctx, serverErr); err != nil {
-		_, _ = fmt.Fprintf(stderr, "[FATAL] Server encountered runtime error: %v\n", err)
+		slog.Error("Server encountered runtime error", "error", err)
 		exitCode = 1
 	} else if cfg.foreground {
-		log.Printf("[INFO] Received shutdown signal, initiating graceful shutdown...")
+		slog.Info("Received shutdown signal, initiating graceful shutdown")
 	}
 
 	teardownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -145,11 +196,11 @@ func serveDaemon(ctx context.Context, cfg daemonConfig, socketPath string, liste
 	_ = argusListener.Stop(teardownCtx)
 
 	if err := ipc.RemoveConfinedFile(socketPath); err != nil && !os.IsNotExist(err) {
-		log.Printf("[WARN] Failed to unlink socket %s: %v", socketPath, err)
+		slog.Warn("Failed to unlink socket", "socket_path", socketPath, "error", err)
 	}
 
 	if cfg.foreground {
-		log.Printf("[INFO] aegisboxd shutdown complete.")
+		slog.Info("aegisboxd shutdown complete")
 	}
 	return exitCode
 }

@@ -6,13 +6,42 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/bonjoski/kit/logging"
 )
+
+func parseAgentLogFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "json":
+		return "json", nil
+	case "text":
+		return "text", nil
+	default:
+		return "", fmt.Errorf("invalid --log-format %q (must be json or text)", raw)
+	}
+}
+
+func parseAgentLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (must be debug, info, warn, or error)", raw)
+	}
+}
 
 const (
 	// DefaultGuestSocket is the standard in-guest SPIFFE Workload API socket path.
@@ -58,7 +87,7 @@ func (a *SpiffeAgent) forward(ctx context.Context, client net.Conn) {
 
 	hostConn, err := (&net.Dialer{Timeout: a.cfg.DialTimeout}).DialContext(ctx, "tcp", a.cfg.HostAddr)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚡ [SPIFFE-Agent] Failed connecting to host vsock endpoint %s: %v\n", a.cfg.HostAddr, err)
+		slog.Warn("spiffe-agent: failed connecting to host vsock endpoint", "host_addr", a.cfg.HostAddr, "error", err)
 		return
 	}
 	defer func() { _ = hostConn.Close() }()
@@ -74,7 +103,7 @@ func (a *SpiffeAgent) forward(ctx context.Context, client net.Conn) {
 	}()
 
 	if err := <-errCh; err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-		log.Printf("[WARN] spiffe-agent relay: %v", err)
+		slog.Warn("spiffe-agent relay error", "error", err)
 	}
 }
 
@@ -115,7 +144,7 @@ func (a *SpiffeAgent) StartContext(ctx context.Context) error {
 				case <-a.closed:
 					return
 				default:
-					fmt.Fprintf(os.Stderr, "⚡ [SPIFFE-Agent] Accept error: %v\n", err)
+					slog.Error("spiffe-agent accept error", "error", err)
 					return
 				}
 			}
@@ -149,9 +178,26 @@ func runSpiffeAgent(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.SetOutput(stderr)
 	socketFlag := fs.String("socket", DefaultGuestSocket, "In-guest Unix socket path to serve")
 	hostAddrFlag := fs.String("host-addr", DefaultHostVsockAddr, "Host vsock bridge endpoint (e.g. 127.0.0.1:9099)")
+	logFormatFlag := fs.String("log-format", "json", "Structured log format on stderr (json or text)")
+	logLevelFlag := fs.String("log-level", "info", "Minimum log level (debug, info, warn, or error)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	logFormat, err := parseAgentLogFormat(*logFormatFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisbox-spiffe-agent: %v\n", err)
+		return 2
+	}
+	logLevel, err := parseAgentLogLevel(*logLevelFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisbox-spiffe-agent: %v\n", err)
+		return 2
+	}
+	slog.SetDefault(logging.NewLogger(logging.Config{
+		Format: logFormat,
+		Level:  logLevel,
+		Writer: stderr,
+	}))
 
 	agent := NewSpiffeAgent(AgentConfig{
 		SocketPath: *socketFlag,
@@ -159,7 +205,7 @@ func runSpiffeAgent(ctx context.Context, args []string, stdout, stderr io.Writer
 	})
 
 	if err := agent.StartContext(ctx); err != nil {
-		_, _ = fmt.Fprintf(stderr, "⚡ [SPIFFE-Agent] Fatal error: %v\n", err)
+		slog.Error("spiffe-agent fatal error", "error", err)
 		return 1
 	}
 

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -215,6 +216,25 @@ type Config struct {
 	ProxyEnvKeys  []string          // Explicit environment variable names to proxy
 	ListenAddr    string            // Defaults to "127.0.0.1:0"
 	Transport     http.RoundTripper // Optional custom transport for testing/mocking
+}
+
+// LogValue implements slog.LogValuer, redacting HostSecrets values so Config can be safely logged.
+func (c Config) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("session_id", c.SessionID),
+		slog.Int("host_secrets_count", len(c.HostSecrets)),
+		slog.String("listen_addr", c.ListenAddr),
+	)
+}
+
+// String implements fmt.Stringer, redacting HostSecrets.
+func (c Config) String() string {
+	return fmt.Sprintf("Config{SessionID:%q, HostSecrets:[REDACTED count=%d], ListenAddr:%q}", c.SessionID, len(c.HostSecrets), c.ListenAddr)
+}
+
+// GoString implements fmt.GoStringer, redacting HostSecrets.
+func (c Config) GoString() string {
+	return c.String()
 }
 
 // parseCustomHeaderSpec parses a header spec like "X-Custom-Auth:bearer" or "api-key:raw" into a header name and AuthStyle.

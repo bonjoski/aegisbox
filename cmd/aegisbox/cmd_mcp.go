@@ -4,22 +4,81 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/bonjoski/aegisbox/pkg/mcp"
+	"github.com/bonjoski/kit/logging"
 )
+
+func parseMCPLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (must be debug, info, warn, or error)", raw)
+	}
+}
+
+func parseMCPLogFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "json":
+		return "json", nil
+	case "text":
+		return "text", nil
+	default:
+		return "", fmt.Errorf("invalid --log-format %q for stdio MCP server (must be json or text on stderr)", raw)
+	}
+}
 
 func runMCP(ctx context.Context, args []string) error {
 	allowDegradedLocal := false
+	logLevelRaw := "info"
+	logFormatRaw := "json"
 	var filtered []string
-	for _, a := range args {
-		if a == "--allow-degraded-local" {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--allow-degraded-local":
 			allowDegradedLocal = true
-			continue
+		case a == "--log-level":
+			if i+1 < len(args) {
+				logLevelRaw = args[i+1]
+				i++
+			} else {
+				return fmt.Errorf("flag --log-level requires a value (debug, info, warn, or error)")
+			}
+		case strings.HasPrefix(a, "--log-level="):
+			logLevelRaw = a[len("--log-level="):]
+		case a == "--log-format":
+			if i+1 < len(args) {
+				logFormatRaw = args[i+1]
+				i++
+			} else {
+				return fmt.Errorf("flag --log-format requires a value (json or text)")
+			}
+		case strings.HasPrefix(a, "--log-format="):
+			logFormatRaw = a[len("--log-format="):]
+		default:
+			filtered = append(filtered, a)
 		}
-		filtered = append(filtered, a)
+	}
+
+	logFormat, err := parseMCPLogFormat(logFormatRaw)
+	if err != nil {
+		return err
+	}
+	logLevel, err := parseMCPLogLevel(logLevelRaw)
+	if err != nil {
+		return err
 	}
 
 	if len(filtered) > 0 {
@@ -30,6 +89,16 @@ func runMCP(ctx context.Context, args []string) error {
 			printMCPHelp()
 			return nil
 		}
+	}
+
+	if logFormat == "text" {
+		slog.SetDefault(logging.NewLogger(logging.Config{
+			Format: "text",
+			Level:  logLevel,
+			Writer: os.Stderr,
+		}))
+	} else {
+		slog.SetDefault(logging.NewStdioMCPLogger(logLevel))
 	}
 
 	server := mcp.NewMCPServerWithOptions(os.Stdin, os.Stdout, mcp.ServerOptions{
@@ -45,7 +114,8 @@ func printMCPHelp() {
 	fmt.Println(`Aegisbox Model Context Protocol (MCP) Server
 
 Usage:
-  aegisbox mcp              Start MCP JSON-RPC server over stdio for IDE agents
+  aegisbox mcp [--allow-degraded-local] [--log-format json|text] [--log-level debug|info|warn|error]
+                            Start MCP JSON-RPC server over stdio for IDE agents (logs strictly to stderr)
   aegisbox mcp config [ide] Generate configuration snippet for Cursor, Claude, or Antigravity
 
 Supported IDEs for 'config':

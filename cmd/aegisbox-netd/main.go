@@ -7,18 +7,46 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/bonjoski/aegisbox/pkg/ipc"
 	ipcv1 "github.com/bonjoski/aegisbox/pkg/ipc/v1"
 	"github.com/bonjoski/aegisbox/pkg/version"
+	"github.com/bonjoski/kit/logging"
 	"google.golang.org/grpc"
 )
+
+func parseNetdLogFormat(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "json":
+		return "json", nil
+	case "text":
+		return "text", nil
+	default:
+		return "", fmt.Errorf("invalid --log-format %q (must be json or text)", raw)
+	}
+}
+
+func parseNetdLogLevel(raw string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid --log-level %q (must be debug, info, warn, or error)", raw)
+	}
+}
 
 func defaultNetdSocketPath() string {
 	if runtime.GOOS == "linux" {
@@ -40,7 +68,19 @@ func runNetd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	socketPathFlag := fs.String("socket-path", defaultNetdSocketPath(), "Path to the root-owned privileged netd Unix socket or Windows pipe")
 	foregroundFlag := fs.Bool("foreground", false, "Run in foreground with verbose standard logging")
 	versionFlag := fs.Bool("version", false, "Print version and exit")
+	logFormatFlag := fs.String("log-format", "json", "Structured log format on stderr (json or text)")
+	logLevelFlag := fs.String("log-level", "info", "Minimum log level (debug, info, warn, or error)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	logFormat, err := parseNetdLogFormat(*logFormatFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisbox-netd: %v\n", err)
+		return 2
+	}
+	logLevel, err := parseNetdLogLevel(*logLevelFlag)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "aegisbox-netd: %v\n", err)
 		return 2
 	}
 
@@ -49,9 +89,15 @@ func runNetd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	slog.SetDefault(logging.NewLogger(logging.Config{
+		Format: logFormat,
+		Level:  logLevel,
+		Writer: stderr,
+	}))
+
 	socketPath := *socketPathFlag
 	if *foregroundFlag {
-		log.Printf("[INFO] Initializing aegisbox-netd %s...", version.Version)
+		slog.Info("Initializing aegisbox-netd", "version", version.Version)
 	}
 
 	grpcServer := grpc.NewServer(ipc.DefaultGRPCServerOptions()...)
@@ -60,13 +106,13 @@ func runNetd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	listener, err := ipc.ListenSecureIPC(socketPath)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "[FATAL] Failed to bind privileged listener on %s: %v\n", socketPath, err)
+		slog.Error("Failed to bind privileged listener", "socket_path", socketPath, "error", err)
 		return 1
 	}
 	defer func() { _ = listener.Close() }()
 
 	if *foregroundFlag {
-		log.Printf("[INFO] aegisbox-netd listening on %s", socketPath)
+		slog.Info("aegisbox-netd listening", "socket_path", socketPath)
 	}
 
 	serverErr := make(chan error, 1)
@@ -77,22 +123,22 @@ func runNetd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}()
 
 	if err := waitForNetdSignalOrError(ctx, serverErr); err != nil {
-		_, _ = fmt.Fprintf(stderr, "[FATAL] Server runtime error: %v\n", err)
+		slog.Error("Server runtime error", "error", err)
 		return 1
 	}
 	if *foregroundFlag {
-		log.Printf("[INFO] Received shutdown signal, shutting down...")
+		slog.Info("Received shutdown signal, shutting down")
 	}
 
 	timer := time.AfterFunc(5*time.Second, grpcServer.Stop)
 	grpcServer.GracefulStop()
 	timer.Stop()
 	if err := ipc.RemoveConfinedFile(socketPath); err != nil && !os.IsNotExist(err) {
-		log.Printf("[WARN] Failed to unlink socket %s: %v", socketPath, err)
+		slog.Warn("Failed to unlink socket", "socket_path", socketPath, "error", err)
 	}
 
 	if *foregroundFlag {
-		log.Printf("[INFO] aegisbox-netd shutdown complete.")
+		slog.Info("aegisbox-netd shutdown complete")
 	}
 	return 0
 }

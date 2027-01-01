@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/bonjoski/kit/redact"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -38,14 +40,59 @@ type SessionInfo struct {
 	RequestCount   uint64
 }
 
+// LogValue implements slog.LogValuer, redacting Token so SessionInfo can be safely logged.
+func (si SessionInfo) LogValue() slog.Value {
+	tok := "[EMPTY]"
+	if si.Token != "" {
+		tok = "[REDACTED]"
+	}
+	return slog.GroupValue(
+		slog.String("token", tok),
+		slog.Uint64("client_pid", uint64(si.ClientPID)),
+		slog.String("client_version", si.ClientVersion),
+		slog.String("client_platform", si.ClientPlatform),
+	)
+}
+
+// String implements fmt.Stringer, redacting Token.
+func (si SessionInfo) String() string {
+	tok := "[EMPTY]"
+	if si.Token != "" {
+		tok = "[REDACTED]"
+	}
+	return fmt.Sprintf("SessionInfo{Token:%s, ClientPID:%d, ClientVersion:%q, ClientPlatform:%q}", tok, si.ClientPID, si.ClientVersion, si.ClientPlatform)
+}
+
+// GoString implements fmt.GoStringer, redacting Token.
+func (si SessionInfo) GoString() string {
+	return si.String()
+}
+
 // TokenStore manages active authenticated sessions, enforces constant-time validation,
 // and separates privileged host-operator admin capability from unprivileged workload tokens.
 type TokenStore struct {
 	mu          sync.RWMutex
 	sessions    map[string]*SessionInfo
 	ttl         time.Duration
-	adminSecret string
+	adminSecret redact.Secret[string]
 	adminFile   string
+}
+
+// LogValue implements slog.LogValuer, redacting adminSecret and session tokens.
+func (s *TokenStore) LogValue() slog.Value {
+	if s == nil {
+		return slog.StringValue("<nil>")
+	}
+	s.mu.RLock()
+	sessionCount := len(s.sessions)
+	adminFile := s.adminFile
+	sec := s.adminSecret
+	s.mu.RUnlock()
+	return slog.GroupValue(
+		slog.Int("active_sessions", sessionCount),
+		slog.String("admin_file", adminFile),
+		slog.Any("admin_secret", sec),
+	)
 }
 
 // NewTokenStore initializes a session token store with a specified session time-to-live.
@@ -60,7 +107,7 @@ func NewTokenStore(ttl time.Duration) *TokenStore {
 	return &TokenStore{
 		sessions:    make(map[string]*SessionInfo),
 		ttl:         ttl,
-		adminSecret: hex.EncodeToString(adminBytes),
+		adminSecret: redact.NewSecret(hex.EncodeToString(adminBytes)),
 	}
 }
 
@@ -90,7 +137,7 @@ func (s *TokenStore) WriteAdminSecretFile(socketPath string) error {
 	}
 
 	s.mu.RLock()
-	secret := s.adminSecret
+	secret := s.adminSecret.Reveal()
 	s.mu.RUnlock()
 
 	var randSuffix [8]byte
@@ -156,7 +203,7 @@ func (s *TokenStore) ValidateAdminCapability(candidate string) bool {
 		return false
 	}
 	s.mu.RLock()
-	secret := s.adminSecret
+	secret := s.adminSecret.Reveal()
 	s.mu.RUnlock()
 	return len(secret) == 64 && subtle.ConstantTimeCompare([]byte(secret), []byte(candidate)) == 1
 }

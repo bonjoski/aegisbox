@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,7 +143,10 @@ func TestAdversarial_MicroVM_GuestDaemonIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to spawn guest daemon: %v", err)
 	}
-	defer handle.Kill(ctx)
+	defer func() {
+		_ = handle.Kill(ctx)
+		_, _ = handle.Wait(ctx)
+	}()
 
 	// Execute command inside guest trying to read host secret
 	res, err := handle.ExecuteInGuest(ctx, "echo \"VAL=$HOST_SUPER_SECRET_AWS_KEY\"", nil)
@@ -805,14 +808,12 @@ func TestAdversarial_ArgusCrossTelemetryIngestion(t *testing.T) {
 	os.Remove(sockPath)
 	defer os.Remove(sockPath)
 
-	var (
-		ingested []telemetry.TelemetryEvent
-		mu       sync.Mutex
-	)
+	ingestedCh := make(chan telemetry.TelemetryEvent, 4)
 	listener := telemetry.NewArgusListener(sockPath, func(ev telemetry.TelemetryEvent) {
-		mu.Lock()
-		defer mu.Unlock()
-		ingested = append(ingested, ev)
+		select {
+		case ingestedCh <- ev:
+		default:
+		}
 	})
 
 	if err := listener.Start(); err != nil {
@@ -832,17 +833,10 @@ func TestAdversarial_ArgusCrossTelemetryIngestion(t *testing.T) {
 		t.Fatalf("failed to write: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	count := len(ingested)
 	var firstEvent telemetry.TelemetryEvent
-	if count > 0 {
-		firstEvent = ingested[0]
-	}
-	mu.Unlock()
-
-	if count == 0 {
+	select {
+	case firstEvent = <-ingestedCh:
+	case <-time.After(2 * time.Second):
 		t.Fatalf("expected ingested event, got none")
 	}
 	if firstEvent.Severity != telemetry.SeverityCritical {
@@ -987,14 +981,14 @@ func TestAdversarial_ArgusListenerResilienceToMalformedStreams(t *testing.T) {
 	os.Remove(sockPath)
 	defer os.Remove(sockPath)
 
-	var (
-		validReceived []telemetry.TelemetryEvent
-		mu            sync.Mutex
-	)
+	var validCount atomic.Int64
+	validCh := make(chan telemetry.TelemetryEvent, 4)
 	listener := telemetry.NewArgusListener(sockPath, func(ev telemetry.TelemetryEvent) {
-		mu.Lock()
-		defer mu.Unlock()
-		validReceived = append(validReceived, ev)
+		validCount.Add(1)
+		select {
+		case validCh <- ev:
+		default:
+		}
 	})
 
 	if err := listener.Start(); err != nil {
@@ -1034,18 +1028,18 @@ func TestAdversarial_ArgusListenerResilienceToMalformedStreams(t *testing.T) {
 		t.Fatalf("failed to write valid msg: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	count := len(validReceived)
 	var firstEvent telemetry.TelemetryEvent
-	if count > 0 {
-		firstEvent = validReceived[0]
+	select {
+	case firstEvent = <-validCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected 1 valid event processed after fuzzing, got 0")
 	}
-	mu.Unlock()
+	_ = conn.Close()
+	_ = conn2.Close()
+	_ = listener.Stop(context.Background())
 
-	if count != 1 {
-		t.Fatalf("expected 1 valid event processed after fuzzing, got %d", count)
+	if got := validCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 valid event processed after fuzzing, got %d", got)
 	}
 	if firstEvent.Severity != telemetry.SeverityWarning {
 		t.Errorf("expected WARNING severity, got %v", firstEvent.Severity)

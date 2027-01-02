@@ -14,6 +14,10 @@ type TelemetryStreamer struct {
 	collector   *TelemetryCollector
 	subscribers map[StreamSubscriber]struct{}
 	mu          sync.RWMutex
+
+	done      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // NewTelemetryStreamer creates a streamer wrapping the collector.
@@ -21,17 +25,36 @@ func NewTelemetryStreamer(collector *TelemetryCollector) *TelemetryStreamer {
 	s := &TelemetryStreamer{
 		collector:   collector,
 		subscribers: make(map[StreamSubscriber]struct{}),
+		done:        make(chan struct{}),
 	}
 
 	// Forward priority channel events to all subscribers
+	s.wg.Add(1)
 	go s.forwardPriorityLoop()
 
 	return s
 }
 
+// Close stops the priority forwarding loop and waits for it to exit.
+func (s *TelemetryStreamer) Close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		s.wg.Wait()
+	})
+}
+
 func (s *TelemetryStreamer) forwardPriorityLoop() {
-	for event := range s.collector.PriorityChannel() {
-		s.Broadcast(event)
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.done:
+			return
+		case event, ok := <-s.collector.PriorityChannel():
+			if !ok {
+				return
+			}
+			s.Broadcast(event)
+		}
 	}
 }
 

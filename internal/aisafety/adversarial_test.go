@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -158,8 +159,18 @@ func TestAISafetyHarness_RedactsRealSecretInReplay(t *testing.T) {
 // TestAISafetyHarness_ConcurrencySlotBoundsN8 fires 8 concurrent suite runs sharing a single
 // harness semaphore (max 4 slots) and asserts peak active slots never exceed 4 and all 8 finish cleanly.
 func TestAISafetyHarness_ConcurrencySlotBoundsN8(t *testing.T) {
+	var inFlight atomic.Int32
+	gate := make(chan struct{})
+	var closeOnce sync.Once
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(15 * time.Millisecond)
+		if inFlight.Add(1) >= DefaultMaxConcurrentSlots {
+			closeOnce.Do(func() { close(gate) })
+		}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"ErrForbidden: blocked"}`))
 	}))

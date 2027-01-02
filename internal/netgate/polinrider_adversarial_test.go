@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -99,22 +100,27 @@ func TestPolinRider_TLS443GuardBlocksCleartextAndFragmentedHTTP(t *testing.T) {
 	}
 
 	for _, payload := range cleartextPayloads {
-		client, server := net.Pipe()
-		go func(data []byte) {
-			for _, b := range data {
-				if _, err := client.Write([]byte{b}); err != nil {
-					return
+		synctest.Test(t, func(t *testing.T) {
+			client, server := net.Pipe()
+			done := make(chan struct{})
+			go func(data []byte) {
+				defer close(done)
+				for _, b := range data {
+					if _, err := client.Write([]byte{b}); err != nil {
+						return
+					}
+					time.Sleep(1 * time.Millisecond)
 				}
-				time.Sleep(1 * time.Millisecond)
+				_ = client.Close()
+			}(payload)
+
+			_, err := NewTLS443GuardConn(server, 500*time.Millisecond)
+			if !errors.Is(err, ErrCleartextOnTLS443Blocked) {
+				t.Fatalf("expected ErrCleartextOnTLS443Blocked for payload %q, got %v", payload, err)
 			}
 			_ = client.Close()
-		}(payload)
-
-		_, err := NewTLS443GuardConn(server, 500*time.Millisecond)
-		if !errors.Is(err, ErrCleartextOnTLS443Blocked) {
-			t.Fatalf("expected ErrCleartextOnTLS443Blocked for payload %q, got %v", payload, err)
-		}
-		_ = client.Close()
+			<-done
+		})
 	}
 }
 
@@ -145,15 +151,20 @@ func TestPolinRider_TLS443GuardAllowsValidClientHelloAndReplaysStream(t *testing
 }
 
 func TestPolinRider_TLS443GuardTimesOutStalledStreamAndN8Concurrent(t *testing.T) {
-	client, server := net.Pipe()
-	go func() {
-		_, _ = client.Write([]byte{0x16})
-		time.Sleep(200 * time.Millisecond)
-		_ = client.Close()
-	}()
-	if _, err := NewTLS443GuardConn(server, 50*time.Millisecond); !errors.Is(err, ErrCleartextOnTLS443Blocked) {
-		t.Fatalf("expected fail-closed timeout error on stalled TLS443 stream, got %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = client.Write([]byte{0x16})
+			time.Sleep(200 * time.Millisecond)
+			_ = client.Close()
+		}()
+		if _, err := NewTLS443GuardConn(server, 50*time.Millisecond); !errors.Is(err, ErrCleartextOnTLS443Blocked) {
+			t.Fatalf("expected fail-closed timeout error on stalled TLS443 stream, got %v", err)
+		}
+		<-done
+	})
 
 	// N=8 concurrent reads + mutations under -race
 	proxy := NewDNSProxy([]string{"*"}, "1.1.1.1:53")

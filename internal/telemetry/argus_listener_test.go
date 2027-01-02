@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 )
@@ -26,13 +25,13 @@ func TestArgusListener_IngestAndFanout(t *testing.T) {
 	_ = os.Remove(socketPath)
 	defer func() { _ = os.Remove(socketPath) }()
 
-	var received []TelemetryEvent
-	var mu sync.Mutex
+	eventCh := make(chan TelemetryEvent, 1)
 
 	listener := NewArgusListener(socketPath, func(ev TelemetryEvent) {
-		mu.Lock()
-		defer mu.Unlock()
-		received = append(received, ev)
+		select {
+		case eventCh <- ev:
+		default:
+		}
 	})
 
 	if err = listener.Start(); err != nil {
@@ -74,24 +73,13 @@ func TestArgusListener_IngestAndFanout(t *testing.T) {
 	}
 
 	// Wait for event delivery
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		count := len(received)
-		mu.Unlock()
-		if count > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(received) == 0 {
+	var ev TelemetryEvent
+	select {
+	case ev = <-eventCh:
+	case <-time.After(2 * time.Second):
 		t.Fatalf("expected to receive normalized telemetry event, got none")
 	}
 
-	ev := received[0]
 	if ev.VMID != "airlock" {
 		t.Errorf("expected VMID 'airlock', got %q", ev.VMID)
 	}

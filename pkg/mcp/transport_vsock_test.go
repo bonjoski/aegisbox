@@ -108,9 +108,7 @@ func TestVSockBridge_Listener(t *testing.T) {
 		_ = bridge.Serve(ctx)
 	}()
 
-	time.Sleep(50 * time.Millisecond)
-
-	// Connect a client to bridge
+	// Connect a client to bridge (NewVSockBridge bound the listener synchronously)
 	conn, err := net.Dial("tcp", bridge.Addr().String())
 	if err != nil {
 		t.Fatalf("failed to connect to bridge: %v", err)

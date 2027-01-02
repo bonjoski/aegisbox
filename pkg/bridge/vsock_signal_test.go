@@ -5,12 +5,14 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"go.uber.org/goleak"
 )
 
 func TestFrameEncoding(t *testing.T) {
@@ -279,64 +281,52 @@ func TestWatchdogOnHeartbeatCeased(t *testing.T) {
 }
 
 func TestHostHeartbeatLoop(t *testing.T) {
-	hostConn, guestConn := net.Pipe()
-	defer func() { _ = hostConn.Close() }()
-	defer func() { _ = guestConn.Close() }()
+	synctest.Test(t, func(t *testing.T) {
+		hostConn, guestConn := net.Pipe()
+		defer func() { _ = hostConn.Close() }()
+		defer func() { _ = guestConn.Close() }()
 
-	var heartbeatCount atomic.Int32
-	guest := NewGuestInit(guestConn, GuestInitOpts{
-		HeartbeatTimeout: 1 * time.Second,
+		var heartbeatCount atomic.Int32
+		guest := NewGuestInit(guestConn, GuestInitOpts{
+			HeartbeatTimeout: 1 * time.Second,
+		})
+		defer func() { _ = guest.Close() }()
+
+		host := NewHostBridge(hostConn)
+		defer func() { _ = host.Close() }()
+
+		// Start fast heartbeats for testing (50ms interval)
+		host.StartHeartbeat(50 * time.Millisecond)
+
+		// Advance virtual clock so multiple heartbeats are sent and received
+		time.Sleep(250 * time.Millisecond)
+
+		// Watchdog should NOT have fired because heartbeats were continuously received
+		if guest.WatchdogFired() {
+			t.Errorf("Watchdog fired unexpectedly while heartbeats were active (count: %d)", heartbeatCount.Load())
+		}
 	})
-	defer func() { _ = guest.Close() }()
-
-	host := NewHostBridge(hostConn)
-	defer func() { _ = host.Close() }()
-
-	// Start fast heartbeats for testing (50ms interval)
-	host.StartHeartbeat(50 * time.Millisecond)
-
-	// Read ACKs on host or count heartbeats
-	time.Sleep(250 * time.Millisecond)
-
-	// Watchdog should NOT have fired because heartbeats were continuously received
-	if guest.WatchdogFired() {
-		t.Errorf("Watchdog fired unexpectedly while heartbeats were active (count: %d)", heartbeatCount.Load())
-	}
 }
 
 func TestConcurrentBridgeOperations(t *testing.T) {
-	hostConn, guestConn := net.Pipe()
-	defer func() { _ = hostConn.Close() }()
-	defer func() { _ = guestConn.Close() }()
+	synctest.Test(t, func(t *testing.T) {
+		hostConn, guestConn := net.Pipe()
+		defer func() { _ = hostConn.Close() }()
+		defer func() { _ = guestConn.Close() }()
 
-	guest := NewGuestInit(guestConn, GuestInitOpts{
-		HeartbeatTimeout: 1 * time.Second,
-	})
-	defer func() { _ = guest.Close() }()
+		guest := NewGuestInit(guestConn, GuestInitOpts{
+			HeartbeatTimeout: 1 * time.Second,
+		})
+		defer func() { _ = guest.Close() }()
 
-	host := NewHostBridge(hostConn)
-	defer func() { _ = host.Close() }()
+		host := NewHostBridge(hostConn)
+		defer func() { _ = host.Close() }()
 
-	var wg sync.WaitGroup
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
+		var wg sync.WaitGroup
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
 
-	// Concurrently drain host channels to simulate active host supervisor
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-host.ExitChan():
-			case <-host.OOMChan():
-			}
-		}
-	}()
-
-	// Concurrently send signals from host
-	for i := 0; i < 5; i++ {
+		// Concurrently drain host channels to simulate active host supervisor
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -344,38 +334,52 @@ func TestConcurrentBridgeOperations(t *testing.T) {
 				select {
 				case <-ctx.Done():
 					return
-				default:
-					_ = host.ForwardSignal(syscall.SIGHUP)
-					time.Sleep(5 * time.Millisecond)
+				case <-host.ExitChan():
+				case <-host.OOMChan():
 				}
 			}
 		}()
-	}
 
-	// Concurrently send exits and OOMs from guest
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					_ = guest.ReportExit(id)
-					_ = guest.ReportOOM(uint32(id))
-					time.Sleep(5 * time.Millisecond)
+		// Concurrently send signals from host
+		for i := 0; i < 5; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					default:
+						_ = host.ForwardSignal(syscall.SIGHUP)
+						time.Sleep(5 * time.Millisecond)
+					}
 				}
-			}
-		}(i)
-	}
+			}()
+		}
 
-	wg.Wait()
+		// Concurrently send exits and OOMs from guest
+		for i := 0; i < 5; i++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					default:
+						_ = guest.ReportExit(id)
+						_ = guest.ReportOOM(uint32(id))
+						time.Sleep(5 * time.Millisecond)
+					}
+				}
+			}(i)
+		}
+
+		wg.Wait()
+	})
 }
 
 func TestHostBridgeSignalTrapCloseRaceAndNoLeak(t *testing.T) {
-	baseline := runtime.NumGoroutine()
-
 	for i := 0; i < 10; i++ {
 		hostConn, guestConn := net.Pipe()
 		hb := NewHostBridge(hostConn)
@@ -397,14 +401,5 @@ func TestHostBridgeSignalTrapCloseRaceAndNoLeak(t *testing.T) {
 		_ = guestConn.Close()
 	}
 
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if runtime.NumGoroutine() <= baseline {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := runtime.NumGoroutine(); got > baseline+1 {
-		t.Errorf("possible goroutine leak after HostBridge Close: baseline=%d, current=%d", baseline, got)
-	}
+	goleak.VerifyNone(t)
 }

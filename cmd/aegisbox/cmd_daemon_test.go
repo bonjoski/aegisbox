@@ -85,6 +85,7 @@ func TestDaemonHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_AEGISBOX_DAEMON_HELPER") != "1" {
 		return
 	}
+	// Real OS subprocess helper: kept alive as a safety cap until killed by t.Cleanup (~150ms).
 	time.Sleep(10 * time.Second)
 	os.Exit(0)
 }

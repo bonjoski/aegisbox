@@ -33,6 +33,7 @@ func TestRingBuffer_PushAndSnapshot(t *testing.T) {
 
 func TestTelemetryCollector_FloodAndPriority(t *testing.T) {
 	collector := NewTelemetryCollector()
+	defer collector.Close()
 
 	// 1. Simulate intense log burst exceeding burst token limit
 	burstCount := 30000
@@ -70,7 +71,9 @@ func TestTelemetryCollector_FloodAndPriority(t *testing.T) {
 
 func TestTelemetryStreamer_Broadcast(t *testing.T) {
 	collector := NewTelemetryCollector()
+	defer collector.Close()
 	streamer := NewTelemetryStreamer(collector)
+	defer streamer.Close()
 
 	sub := streamer.Subscribe(10)
 	defer streamer.Unsubscribe(sub)
@@ -93,4 +96,31 @@ func TestTelemetryStreamer_Broadcast(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatalf("subscriber did not receive event")
 	}
+}
+
+func TestTelemetryCollector_PriorityOverflowAndClose(t *testing.T) {
+	collector := NewTelemetryCollector()
+
+	// Fill priorityQueue (capacity 1000) and trigger overflow goroutines.
+	for i := 0; i < 1010; i++ {
+		collector.RecordPriorityEvent(TelemetryEvent{
+			VMID:     "vm-overflow",
+			Category: "security",
+			Severity: SeverityCritical,
+			Message:  fmt.Sprintf("alert-%d", i),
+		})
+	}
+
+	// Close must cancel blocked overflow senders and return without leaking goroutines.
+	collector.Close()
+	// Idempotent second Close must also be safe.
+	collector.Close()
+
+	// Post-close overflow must not spawn goroutines or panic.
+	collector.RecordPriorityEvent(TelemetryEvent{
+		VMID:     "vm-overflow",
+		Category: "security",
+		Severity: SeverityCritical,
+		Message:  "post-close",
+	})
 }

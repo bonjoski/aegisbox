@@ -194,7 +194,7 @@ func TestAdversarial_IPCServerStopInterruptsGracefulStop(t *testing.T) {
 			break
 		}
 		_ = c.Close()
-		time.Sleep(5 * time.Millisecond)
+		runtime.Gosched()
 	}
 
 	// Second concurrent GracefulStop must not return before the in-flight RPC finishes draining.

@@ -205,15 +205,21 @@ func TestDaemonServer_InterceptAndApproval(t *testing.T) {
 		interceptResultChan <- resp.Decision
 	}()
 
-	// 2. Allow handler registration
-	time.Sleep(50 * time.Millisecond)
-
-	// 3. Human submits approval decision
-	resp, err := client.SubmitApprovalDecision(ctx, interceptID, "APPROVED", "SESSION")
-	if err != nil {
-		t.Fatalf("SubmitApprovalDecision failed: %v", err)
+	// 2. Poll SubmitApprovalDecision until InterceptToolCall registers the pending item
+	deadline := time.Now().Add(2 * time.Second)
+	var acknowledged bool
+	for time.Now().Before(deadline) {
+		resp, err := client.SubmitApprovalDecision(ctx, interceptID, "APPROVED", "SESSION")
+		if err != nil {
+			t.Fatalf("SubmitApprovalDecision failed: %v", err)
+		}
+		if resp.Acknowledged {
+			acknowledged = true
+			break
+		}
+		runtime.Gosched()
 	}
-	if !resp.Acknowledged {
+	if !acknowledged {
 		t.Fatalf("expected decision to be acknowledged")
 	}
 

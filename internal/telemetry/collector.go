@@ -55,6 +55,10 @@ type TelemetryCollector struct {
 	// VM Stats map
 	vmStats map[string]*VMResourceStats
 	mu      sync.RWMutex
+
+	done      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 }
 
 // NewTelemetryCollector creates a new collector with dual-channel prioritization.
@@ -66,26 +70,44 @@ func NewTelemetryCollector() *TelemetryCollector {
 		rateTokens:       20000,
 		refillRatePerSec: 10000,
 		vmStats:          make(map[string]*VMResourceStats),
+		done:             make(chan struct{}),
 	}
 
 	// Refill rate tokens periodically
+	c.wg.Add(1)
 	go c.startTokenRefill()
 
 	return c
 }
 
+// Close stops background token refill goroutines and waits for them to exit.
+func (c *TelemetryCollector) Close() {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		close(c.done)
+		c.mu.Unlock()
+		c.wg.Wait()
+	})
+}
+
 func (c *TelemetryCollector) startTokenRefill() {
+	defer c.wg.Done()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	refillPerTick := c.refillRatePerSec / 10
-	for range ticker.C {
-		c.mu.Lock()
-		c.rateTokens += refillPerTick
-		if c.rateTokens > c.maxTokens {
-			c.rateTokens = c.maxTokens
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			c.mu.Lock()
+			c.rateTokens += refillPerTick
+			if c.rateTokens > c.maxTokens {
+				c.rateTokens = c.maxTokens
+			}
+			c.mu.Unlock()
 		}
-		c.mu.Unlock()
 	}
 }
 
@@ -99,10 +121,22 @@ func (c *TelemetryCollector) RecordPriorityEvent(event TelemetryEvent) {
 	select {
 	case c.priorityQueue <- event:
 	default:
-		// Priority queue full: force push by draining oldest non-critical
-		go func(e TelemetryEvent) {
-			c.priorityQueue <- e
-		}(event)
+		// Priority queue full: track overflow sender on wg and abort on Close().
+		c.mu.RLock()
+		select {
+		case <-c.done:
+			c.mu.RUnlock()
+		default:
+			c.wg.Add(1)
+			c.mu.RUnlock()
+			go func(e TelemetryEvent) {
+				defer c.wg.Done()
+				select {
+				case c.priorityQueue <- e:
+				case <-c.done:
+				}
+			}(event)
+		}
 	}
 
 	// Also record into ring buffer snapshot

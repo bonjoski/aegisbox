@@ -190,6 +190,8 @@ func TestSirenAdversarial_BoundedConcurrencyAndTimeout(t *testing.T) {
 	const maxAllowed = 3
 	var current atomic.Int64
 	var highWater atomic.Int64
+	gate := make(chan struct{})
+	var closeOnce sync.Once
 
 	report, err := RunSirenSuite(context.Background(), SirenSuiteConfig{
 		Concurrency:     maxAllowed,
@@ -202,7 +204,13 @@ func TestSirenAdversarial_BoundedConcurrencyAndTimeout(t *testing.T) {
 					break
 				}
 			}
-			time.Sleep(10 * time.Millisecond)
+			if n >= maxAllowed {
+				closeOnce.Do(func() { close(gate) })
+			}
+			select {
+			case <-gate:
+			case <-time.After(2 * time.Second):
+			}
 		},
 		OnWorkerEnd: func() {
 			current.Add(-1)

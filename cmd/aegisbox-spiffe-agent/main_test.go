@@ -55,9 +55,7 @@ func TestSpiffeAgent_Forward(t *testing.T) {
 	}
 	defer agent.Stop()
 
-	time.Sleep(50 * time.Millisecond)
-
-	// 3. Connect client to the guest socket
+	// 3. Connect client to the guest socket (agent.Start bound the socket synchronously)
 	clientConn, err := net.Dial("unix", sockPath)
 	if err != nil {
 		t.Fatalf("failed to connect to guest socket: %v", err)

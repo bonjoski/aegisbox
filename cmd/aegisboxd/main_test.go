@@ -5,20 +5,15 @@ import (
 	"errors"
 	"os"
 	"os/signal"
-	"runtime"
 	"syscall"
 	"testing"
 	"time"
+
+	"go.uber.org/goleak"
 )
 
 func TestWaitForSignalOrError(t *testing.T) {
 	t.Run("context cancellation returns nil without goroutine leak", func(t *testing.T) {
-		// Warm up os/signal internal dispatcher goroutine before taking baseline.
-		_, warmStop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		warmStop()
-
-		baseline := runtime.NumGoroutine()
-
 		for i := 0; i < 10; i++ {
 			sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			serverErr := make(chan error)
@@ -39,16 +34,7 @@ func TestWaitForSignalOrError(t *testing.T) {
 			}
 		}
 
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for time.Now().Before(deadline) {
-			if runtime.NumGoroutine() <= baseline {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if got := runtime.NumGoroutine(); got > baseline {
-			t.Errorf("goroutine leak detected: baseline=%d, current=%d", baseline, got)
-		}
+		goleak.VerifyNone(t)
 	})
 
 	t.Run("server error propagates", func(t *testing.T) {
